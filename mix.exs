@@ -21,10 +21,10 @@ defmodule PhoenixImage.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:image, "~> 0.54"},
-      {:plug, "~> 1.14"},
-      {:req, "~> 0.5"},
-      {:bandit, "~> 1.0", only: :test}
+      {:image, "~> 0.63"},
+      {:plug, "~> 1.19"},
+      {:req, "~> 0.5.17"},
+      {:bandit, "~> 1.10", only: :test}
     ]
   end
 end
