@@ -7,12 +7,8 @@ defmodule PhoenixImage.Optimizer do
   Processes an image from a source with given options.
   """
   def process(source, options \\ []) do
-    case fetch_image(source) do
-      {:ok, binary} ->
-        do_process(binary, options)
-
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, binary} <- fetch_image(source) do
+      do_process(binary, options)
     end
   end
 
@@ -35,8 +31,7 @@ defmodule PhoenixImage.Optimizer do
          :ok <- check_format_support(suffix),
          {:ok, image} <- resize_image(image, width, height),
          {:ok, processed_binary} <- Image.write(image, :memory, suffix: suffix, quality: quality) do
-      mime_type = MIME.type(suffix |> String.trim_leading("."))
-      {:ok, processed_binary, mime_type}
+      {:ok, processed_binary, MIME.type(String.trim_leading(suffix, "."))}
     else
       {:error, :unsupported_format} ->
         {:error,
@@ -50,11 +45,7 @@ defmodule PhoenixImage.Optimizer do
   defp check_format_support(suffix) do
     case Vix.Vips.Foreign.get_suffixes() do
       {:ok, suffixes} ->
-        if suffix in suffixes do
-          :ok
-        else
-          {:error, :unsupported_format}
-        end
+        if suffix in suffixes, do: :ok, else: {:error, :unsupported_format}
 
       _ ->
         # If we can't get suffixes, we proceed and let Image.write/3 handle it
@@ -77,7 +68,7 @@ defmodule PhoenixImage.Optimizer do
   defp resize_image(image, nil, height) when is_integer(height) do
     # Resize while maintaining aspect ratio, specifying height
     # Using a large width ensures height is the constraining factor
-    Image.thumbnail(image, 100_000, height: height)
+    Image.thumbnail(image, 100_000_000, height: height)
   end
 
   defp suffix_for(:webp), do: ".webp"
