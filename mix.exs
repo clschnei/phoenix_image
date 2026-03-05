@@ -24,7 +24,7 @@ defmodule PhoenixImage.MixProject do
       {:image, "~> 0.63"},
       {:plug, "~> 1.19"},
       {:req, "~> 0.5.17"},
-      {:bandit, "~> 1.10", only: :test}
+      {:bandit, "~> 1.10", only: [:dev, :test]}
     ]
   end
 end
