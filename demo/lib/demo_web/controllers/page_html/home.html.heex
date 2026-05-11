@@ -1,0 +1,53 @@
+<Layouts.flash_group flash={@flash} />
+
+<div class="mx-auto max-w-3xl px-4 py-10 sm:px-6">
+  <h1 class="text-2xl font-semibold">PhoenixImage Demo</h1>
+  <p class="mt-2 text-base-content/80">
+    Test <code>PhoenixImage.Plug</code> with local or remote image URLs.
+  </p>
+
+  <form method="get" action={@optimize_path} class="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
+    <label class="form-control col-span-full">
+      <span class="label-text font-medium">src</span>
+      <input
+        class="input input-bordered w-full"
+        type="url"
+        name="src"
+        value={@source}
+        required
+      />
+    </label>
+
+    <label class="form-control">
+      <span class="label-text font-medium">w</span>
+      <input class="input input-bordered w-full" type="number" min="1" max="8192" name="w" placeholder="400" />
+    </label>
+
+    <label class="form-control">
+      <span class="label-text font-medium">h</span>
+      <input class="input input-bordered w-full" type="number" min="1" max="8192" name="h" placeholder="" />
+    </label>
+
+    <label class="form-control">
+      <span class="label-text font-medium">q</span>
+      <input class="input input-bordered w-full" type="number" min="1" max="100" name="q" placeholder="80" />
+    </label>
+
+    <label class="form-control">
+      <span class="label-text font-medium">f</span>
+      <select class="select select-bordered w-full" name="f">
+        <option value="webp" selected>webp</option>
+        <option value="avif">avif</option>
+        <option value="jpg">jpg</option>
+        <option value="png">png</option>
+      </select>
+    </label>
+
+    <button class="btn btn-primary col-span-full w-full sm:w-auto" type="submit">Optimize</button>
+  </form>
+
+  <div class="mt-8 rounded-box border border-base-300 p-4">
+    <p class="font-medium">Quick example URL:</p>
+    <a href={@example_url} class="link link-primary break-all">{@example_url}</a>
+  </div>
+</div>

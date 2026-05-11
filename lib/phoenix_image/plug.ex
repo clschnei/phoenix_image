@@ -29,7 +29,6 @@ defmodule PhoenixImage.Plug do
 
   @behaviour Plug
   @default_cache_control "public, max-age=31536000, immutable"
-  @allowed_formats ~w(webp avif jpg png)
   @max_dimension 8192
 
   @impl true
@@ -111,9 +110,10 @@ defmodule PhoenixImage.Plug do
 
   defp parse_format(nil), do: {:ok, nil}
 
-  defp parse_format(format) when format in @allowed_formats do
-    {:ok, String.to_existing_atom(format)}
-  end
+  defp parse_format("webp"), do: {:ok, :webp}
+  defp parse_format("avif"), do: {:ok, :avif}
+  defp parse_format("jpg"), do: {:ok, :jpg}
+  defp parse_format("png"), do: {:ok, :png}
 
   defp parse_format(_format), do: {:error, {:bad_request, "f must be one of webp,avif,jpg,png"}}
 

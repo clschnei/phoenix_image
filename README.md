@@ -26,6 +26,18 @@ end
 
 ## Usage
 
+### Demo App
+
+This repo includes a Phoenix demo app in `demo/` for manual testing.
+
+```bash
+cd demo
+mix deps.get
+mix phx.server
+```
+
+Open `http://localhost:4000` and use the form to test `/images/optimize`.
+
 ### As a Plug
 
 You can mount the `PhoenixImage.Plug` in your Phoenix router or as part of a standalone Plug pipeline:
