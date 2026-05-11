@@ -7,7 +7,17 @@ defmodule PhoenixImage.MixProject do
       version: "0.1.0",
       elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
-      deps: deps()
+      deps: deps(),
+      aliases: aliases()
+    ]
+  end
+
+  def cli do
+    [
+      preferred_envs: [
+        dialyzer: :dev,
+        precommit: :test
+      ]
     ]
   end
 
@@ -24,7 +34,14 @@ defmodule PhoenixImage.MixProject do
       {:image, "~> 0.63"},
       {:plug, "~> 1.19"},
       {:req, "~> 0.5.17"},
-      {:bandit, "~> 1.10", only: [:dev, :test]}
+      {:bandit, "~> 1.10", only: [:dev, :test]},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
+    ]
+  end
+
+  defp aliases do
+    [
+      precommit: ["format --check-formatted", "test", "dialyzer"]
     ]
   end
 end

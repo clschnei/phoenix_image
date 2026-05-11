@@ -80,7 +80,8 @@ defmodule PhoenixImage.Plug do
     end
   end
 
-  defp validate_params(_conn, _params, _opts), do: {:error, {:bad_request, "Missing 'src' parameter"}}
+  defp validate_params(_conn, _params, _opts),
+    do: {:error, {:bad_request, "Missing 'src' parameter"}}
 
   defp parse_dimension(_param, nil), do: {:ok, nil}
 
@@ -170,7 +171,7 @@ defmodule PhoenixImage.Plug do
   defp base_url(conn) do
     scheme = Atom.to_string(conn.scheme)
     default_port = if conn.scheme == :https, do: 443, else: 80
-    port_part = if conn.port && conn.port != default_port, do: ":#{conn.port}", else: ""
+    port_part = if conn.port != default_port, do: ":#{conn.port}", else: ""
     "#{scheme}://#{conn.host}#{port_part}"
   end
 end

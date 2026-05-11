@@ -6,8 +6,8 @@ defmodule PhoenixImage.PlugTest do
   defmodule MockImageServer do
     use Plug.Router
 
-    plug :match
-    plug :dispatch
+    plug(:match)
+    plug(:dispatch)
 
     get "/image.png" do
       # Create a 200x100 red PNG to test aspect ratio (2:1)
@@ -45,12 +45,13 @@ defmodule PhoenixImage.PlugTest do
 
   describe "success transforms contract" do
     test "resizes with width+height by fitting inside box" do
-      conn = local_conn(%{
-        "src" => "http://localhost:4001/image.png",
-        "w" => "5",
-        "h" => "5",
-        "f" => "webp"
-      })
+      conn =
+        local_conn(%{
+          "src" => "http://localhost:4001/image.png",
+          "w" => "5",
+          "h" => "5",
+          "f" => "webp"
+        })
 
       conn = PhoenixImage.Plug.call(conn, [])
 
@@ -85,7 +86,12 @@ defmodule PhoenixImage.PlugTest do
     end
 
     test "supports all output formats" do
-      expected_media = %{"webp" => "image/webp", "avif" => "image/avif", "jpg" => "image/jpeg", "png" => "image/png"}
+      expected_media = %{
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "jpg" => "image/jpeg",
+        "png" => "image/png"
+      }
 
       for format <- ~w(webp avif jpg png) do
         conn = local_conn(%{"src" => "http://localhost:4001/image.png", "f" => format})
@@ -184,9 +190,10 @@ defmodule PhoenixImage.PlugTest do
 
   describe "upstream and options contract" do
     test "returns 404 when source image is not found" do
-      conn = local_conn(%{
-        "src" => "http://localhost:4001/non-existent.png"
-      })
+      conn =
+        local_conn(%{
+          "src" => "http://localhost:4001/non-existent.png"
+        })
 
       conn = PhoenixImage.Plug.call(conn, [])
 
