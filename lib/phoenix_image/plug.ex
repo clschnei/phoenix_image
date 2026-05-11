@@ -1,6 +1,29 @@
 defmodule PhoenixImage.Plug do
   @moduledoc """
-  The HTTP interface for PhoenixImage.
+  HTTP contract for on-demand image optimization.
+
+  ## Plug Options
+
+  - `:cache_control` - response cache header
+    (default: `"public, max-age=31536000, immutable"`).
+  - `:allowed_hosts` - list of additional hosts allowed for absolute `src`
+    values. Same-host requests are always allowed.
+
+  ## Query Params
+
+  - `src` (required): absolute `http/https` URL or root-relative path.
+  - `w` (optional): positive integer width, max `8192`.
+  - `h` (optional): positive integer height, max `8192`.
+  - `q` (optional): quality in `1..100`.
+  - `f` (optional): `webp|avif|jpg|png`, defaults to `webp`.
+
+  ## Responses
+
+  - `200` with optimized binary body.
+  - `400` invalid parameters.
+  - `403` disallowed source host.
+  - `404` source not found upstream.
+  - `500` upstream or processing error.
   """
   import Plug.Conn
 

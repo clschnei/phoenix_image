@@ -1,11 +1,13 @@
 # PhoenixImage
 
-An on-demand image optimization library for Phoenix applications. `phoenix_image` provides a Plug that handles fetching remote images, resizing them, and serving them with optimal compression and caching headers.
+An on-demand image optimization library for Phoenix applications.
+`phoenix_image` provides a Plug that fetches source images, resizes/transcodes
+them, and serves them with caching headers.
 
 ## Features
 
 - **On-Demand Optimization:** Fetch, resize, and convert images on the fly via HTTP.
-- **Smart Resizing:** Automatically maintains aspect ratio or uses smart-cropping to fill specific dimensions.
+- **Aspect-Preserving Resizing:** Keep original aspect ratio while fitting requested dimensions.
 - **Multiple Formats:** Supports outputting as `webp`, `avif`, `jpg`, and `png`.
 - **High Performance:** Powered by `libvips` via the `image` library for extremely fast processing.
 - **Built-in Caching Headers:** Automatically sets `Cache-Control` headers for long-term browser caching.
@@ -36,15 +38,30 @@ scope "/images" do
 end
 ```
 
+### Plug Options
+
+`PhoenixImage.Plug` supports:
+
+- `:cache_control` (default: `public, max-age=31536000, immutable`)
+- `:allowed_hosts` (default: `[]`): extra hosts allowed for absolute `src`
+  URLs in addition to the request host.
+
 ### Query Parameters
 
-The Plug accepts the following parameters:
+- `src` (required): source image location.
+  - Absolute `http://` or `https://` URL, or
+  - Root-relative path like `/images/logo.png` (resolved against request host).
+- `w` (optional): positive integer width, max `8192`.
+- `h` (optional): positive integer height, max `8192`.
+- `q` (optional): quality from `1` to `100`.
+- `f` (optional): output format `webp|avif|jpg|png`. Default: `webp`.
 
-- `src`: The absolute URL of the source image (Required).
-- `w`: Target width in pixels (Optional).
-- `h`: Target height in pixels (Optional).
-- `q`: Output quality, from 1 to 100 (Default: 80).
-- `f`: Output format (`webp`, `avif`, `jpg`, `png`). Defaults to `webp`.
+### Resize Behavior
+
+- `w` only: scales to width, preserves aspect ratio.
+- `h` only: scales to height, preserves aspect ratio.
+- `w` + `h`: fits inside the box while preserving aspect ratio
+  (does not crop to exact dimensions).
 
 ### Example
 
@@ -58,6 +75,19 @@ The response will include:
 - The processed image binary.
 - `Content-Type: image/webp`.
 - `Cache-Control: public, max-age=31536000, immutable`.
+
+### Relative `src` Example
+
+```text
+GET /images/optimize?src=/images/logo.png&w=320
+```
+
+### Error Semantics
+
+- `400 Bad Request`: missing/invalid parameters.
+- `403 Forbidden`: `src` host is not same-host and not in `:allowed_hosts`.
+- `404 Not Found`: upstream source returned 404.
+- `500 Internal Server Error`: upstream/image-processing failures.
 
 ## Requirements
 

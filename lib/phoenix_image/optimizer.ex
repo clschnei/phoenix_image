@@ -1,10 +1,22 @@
 defmodule PhoenixImage.Optimizer do
   @moduledoc """
-  The image processing engine for PhoenixImage.
+  Internal image processing engine used by `PhoenixImage.Plug`.
   """
 
   @doc """
-  Processes an image from a source with given options.
+  Fetches and processes an image from `source`.
+
+  Supported options:
+
+  - `:width` positive integer
+  - `:height` positive integer
+  - `:quality` integer in `1..100`
+  - `:format` `:webp | :avif | :jpg | :png`
+
+  Returns:
+
+  - `{:ok, binary, mime_type}` on success
+  - `{:error, reason}` on fetch/processing failures
   """
   def process(source, options \\ []) do
     with {:ok, binary} <- fetch_image(source) do
