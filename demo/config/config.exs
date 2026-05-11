@@ -50,6 +50,12 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
+config :phoenix_image, :image_component,
+  optimize_path: "/images/optimize",
+  allowed_hosts: ["localhost", "127.0.0.1", "www.example.com"],
+  device_sizes: [640, 750, 828, 1080, 1200, 1920],
+  image_sizes: [16, 32, 48, 64, 96, 128, 256, 384]
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"

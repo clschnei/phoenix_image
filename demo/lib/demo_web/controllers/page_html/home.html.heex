@@ -76,4 +76,22 @@
     <p class="font-medium">Quick example URL:</p>
     <a href={@example_url} class="link link-primary break-all">{@example_url}</a>
   </div>
+
+  <div class="mt-8 rounded-box border border-base-300 p-4">
+    <p class="font-medium">Component preview (<code>&lt;.image /&gt;</code>)</p>
+    <p class="mt-1 text-sm text-base-content/80">
+      Renders optimized URL + srcset automatically.
+    </p>
+
+    <div class="mt-4 max-w-xl">
+      <.image
+        src={@source}
+        alt="Sunburst logo"
+        width={174}
+        height={174}
+        sizes="(max-width: 640px) 100vw, 174px"
+        class="rounded-box border border-base-300"
+      />
+    </div>
+  </div>
 </div>

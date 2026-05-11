@@ -86,6 +86,7 @@ defmodule DemoWeb do
       import Phoenix.HTML
       # Core UI components
       import DemoWeb.CoreComponents
+      import PhoenixImage.Component, only: [image: 1]
 
       # Common modules used in templates
       alias Phoenix.LiveView.JS

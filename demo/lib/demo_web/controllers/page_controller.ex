@@ -2,7 +2,7 @@ defmodule DemoWeb.PageController do
   use DemoWeb, :controller
 
   def home(conn, _params) do
-    source = "#{conn.scheme}://#{conn.host}:#{conn.port}/images/logo.svg"
+    source = "/images/sunburst-logo.png"
     optimize_path = "/images/optimize"
     query = URI.encode_query(%{"src" => source, "w" => "400", "f" => "webp"})
 

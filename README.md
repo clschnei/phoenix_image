@@ -2,7 +2,8 @@
 
 An on-demand image optimization library for Phoenix applications.
 `phoenix_image` provides a Plug that fetches source images, resizes/transcodes
-them, and serves them with caching headers.
+them, and serves them with caching headers. It also provides a Next.js-like
+`<.image />` function component for Phoenix templates.
 
 ## Features
 
@@ -48,6 +49,43 @@ scope "/images" do
   pipe_through :browser
   get "/optimize", PhoenixImage.Plug, []
 end
+```
+
+### As a Component (`<.image />`)
+
+Add to your Phoenix components module:
+
+```elixir
+defmodule MyAppWeb.CoreComponents do
+  use Phoenix.Component
+  import PhoenixImage.Component, only: [image: 1]
+end
+```
+
+Use in HEEx:
+
+```heex
+<.image
+  src="https://example.com/photo.jpg"
+  alt="Scenic view"
+  width={1200}
+  height={800}
+  sizes="100vw"
+/>
+```
+
+Required sizing rule:
+
+- `fill={true}` OR both `width` and `height`.
+
+Configure component defaults:
+
+```elixir
+config :phoenix_image, :image_component,
+  optimize_path: "/images/optimize",
+  device_sizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
+  image_sizes: [16, 32, 48, 64, 96, 128, 256, 384],
+  allowed_hosts: ["example.com", "cdn.example.com"]
 ```
 
 ### Plug Options
