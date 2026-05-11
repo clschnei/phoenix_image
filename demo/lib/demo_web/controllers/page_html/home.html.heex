@@ -20,17 +20,38 @@
 
     <label class="form-control">
       <span class="label-text font-medium">w</span>
-      <input class="input input-bordered w-full" type="number" min="1" max="8192" name="w" placeholder="400" />
+      <input
+        class="input input-bordered w-full"
+        type="number"
+        min="1"
+        max="8192"
+        name="w"
+        placeholder="400"
+      />
     </label>
 
     <label class="form-control">
       <span class="label-text font-medium">h</span>
-      <input class="input input-bordered w-full" type="number" min="1" max="8192" name="h" placeholder="" />
+      <input
+        class="input input-bordered w-full"
+        type="number"
+        min="1"
+        max="8192"
+        name="h"
+        placeholder=""
+      />
     </label>
 
     <label class="form-control">
       <span class="label-text font-medium">q</span>
-      <input class="input input-bordered w-full" type="number" min="1" max="100" name="q" placeholder="80" />
+      <input
+        class="input input-bordered w-full"
+        type="number"
+        min="1"
+        max="100"
+        name="q"
+        placeholder="80"
+      />
     </label>
 
     <label class="form-control">
@@ -41,6 +62,11 @@
         <option value="jpg">jpg</option>
         <option value="png">png</option>
       </select>
+    </label>
+
+    <label class="label col-span-full cursor-pointer justify-start gap-3">
+      <input type="checkbox" class="checkbox" name="upscale" value="true" />
+      <span class="label-text">Allow upscaling (max 2x)</span>
     </label>
 
     <button class="btn btn-primary col-span-full w-full sm:w-auto" type="submit">Optimize</button>

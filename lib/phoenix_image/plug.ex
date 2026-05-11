@@ -16,10 +16,12 @@ defmodule PhoenixImage.Plug do
   - `h` (optional): positive integer height, max `8192`.
   - `q` (optional): quality in `1..100`.
   - `f` (optional): `webp|avif|jpg|png`, defaults to `webp`.
+  - `upscale` (optional): `true|false`, defaults to `false`.
 
   ## Responses
 
   - `200` with optimized binary body.
+    May include `x-phoenix-image-upscale: skipped` when enlargement was clamped.
   - `400` invalid parameters.
   - `403` disallowed source host.
   - `404` source not found upstream.
@@ -29,6 +31,7 @@ defmodule PhoenixImage.Plug do
 
   @behaviour Plug
   @default_cache_control "public, max-age=31536000, immutable"
+  @max_upscale_factor 2.0
   @max_dimension 8192
 
   @impl true
@@ -44,8 +47,9 @@ defmodule PhoenixImage.Plug do
     cache_control = opts[:cache_control] || @default_cache_control
 
     with {:ok, source, process_opts} <- validate_params(conn, conn.query_params, opts),
-         {:ok, binary, mime_type} <- PhoenixImage.Optimizer.process(source, process_opts) do
+         {:ok, binary, mime_type, meta} <- PhoenixImage.Optimizer.process(source, process_opts) do
       conn
+      |> maybe_put_upscale_header(meta)
       |> put_resp_content_type(mime_type)
       |> put_resp_header("cache-control", cache_control)
       |> send_resp(200, binary)
@@ -67,6 +71,7 @@ defmodule PhoenixImage.Plug do
          {:ok, height} <- parse_dimension("h", params["h"]),
          {:ok, quality} <- parse_quality(params["q"]),
          {:ok, format} <- parse_format(params["f"]),
+         {:ok, upscale} <- parse_upscale(params["upscale"]),
          {:ok, source_uri} <- normalize_source(source, conn, opts) do
       options =
         []
@@ -74,6 +79,8 @@ defmodule PhoenixImage.Plug do
         |> maybe_put(:height, height)
         |> maybe_put(:quality, quality)
         |> maybe_put(:format, format)
+        |> maybe_put(:upscale, upscale)
+        |> maybe_put(:max_upscale_factor, @max_upscale_factor)
 
       {:ok, source_uri, options}
     end
@@ -116,6 +123,11 @@ defmodule PhoenixImage.Plug do
   defp parse_format("png"), do: {:ok, :png}
 
   defp parse_format(_format), do: {:error, {:bad_request, "f must be one of webp,avif,jpg,png"}}
+
+  defp parse_upscale(nil), do: {:ok, false}
+  defp parse_upscale("true"), do: {:ok, true}
+  defp parse_upscale("false"), do: {:ok, false}
+  defp parse_upscale(_), do: {:error, {:bad_request, "upscale must be true or false"}}
 
   defp parse_positive_int(value) when is_binary(value) do
     case Integer.parse(value) do
@@ -167,6 +179,11 @@ defmodule PhoenixImage.Plug do
 
   defp maybe_put(opts, _key, nil), do: opts
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
+
+  defp maybe_put_upscale_header(conn, %{upscale_skipped: true}),
+    do: put_resp_header(conn, "x-phoenix-image-upscale", "skipped")
+
+  defp maybe_put_upscale_header(conn, _meta), do: conn
 
   defp base_url(conn) do
     scheme = Atom.to_string(conn.scheme)

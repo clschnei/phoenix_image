@@ -110,6 +110,51 @@ defmodule PhoenixImage.PlugTest do
       assert conn.status == 200
       assert media_type(conn) == "image/webp"
     end
+
+    test "does not upscale by default and marks header when skipped" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "w" => "400"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 200
+      {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == 200
+      assert Image.height(image) == 100
+      assert get_resp_header(conn, "x-phoenix-image-upscale") == ["skipped"]
+    end
+
+    test "allows opt-in upscale within 2x cap" do
+      conn =
+        local_conn(%{
+          "src" => "http://localhost:4001/image.png",
+          "w" => "300",
+          "upscale" => "true"
+        })
+
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 200
+      {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == 300
+      assert Image.height(image) == 150
+      assert get_resp_header(conn, "x-phoenix-image-upscale") == []
+    end
+
+    test "clamps opt-in upscale at 2x and marks header when skipped" do
+      conn =
+        local_conn(%{
+          "src" => "http://localhost:4001/image.png",
+          "w" => "1000",
+          "upscale" => "true"
+        })
+
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 200
+      {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == 400
+      assert Image.height(image) == 200
+      assert get_resp_header(conn, "x-phoenix-image-upscale") == ["skipped"]
+    end
   end
 
   describe "validation and host policy contract" do
@@ -155,6 +200,14 @@ defmodule PhoenixImage.PlugTest do
 
     test "returns 400 for unknown format" do
       conn = local_conn(%{"src" => "http://localhost:4001/image.png", "f" => "gif"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 400
+      assert conn.resp_body =~ "Invalid parameters:"
+    end
+
+    test "returns 400 for invalid upscale value" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "upscale" => "yes"})
       conn = PhoenixImage.Plug.call(conn, [])
 
       assert conn.status == 400

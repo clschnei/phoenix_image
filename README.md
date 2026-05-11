@@ -67,6 +67,7 @@ end
 - `h` (optional): positive integer height, max `8192`.
 - `q` (optional): quality from `1` to `100`.
 - `f` (optional): output format `webp|avif|jpg|png`. Default: `webp`.
+- `upscale` (optional): `true|false`. Default: `false`.
 
 ### Resize Behavior
 
@@ -74,6 +75,8 @@ end
 - `h` only: scales to height, preserves aspect ratio.
 - `w` + `h`: fits inside the box while preserving aspect ratio
   (does not crop to exact dimensions).
+- By default, requests that would enlarge the image are clamped to source size.
+- With `upscale=true`, enlarge is allowed up to `2x` source size.
 
 ### Example
 
@@ -87,6 +90,7 @@ The response will include:
 - The processed image binary.
 - `Content-Type: image/webp`.
 - `Cache-Control: public, max-age=31536000, immutable`.
+- `x-phoenix-image-upscale: skipped` when a requested enlargement was clamped.
 
 ### Relative `src` Example
 
