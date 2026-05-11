@@ -5,18 +5,23 @@ defmodule PhoenixImage.Plug do
   import Plug.Conn
 
   @behaviour Plug
+  @default_cache_control "public, max-age=31536000, immutable"
+  @allowed_formats ~w(webp avif jpg png)
+  @max_dimension 8192
 
   @impl true
   def init(opts) do
-    Keyword.put_new(opts, :cache_control, "public, max-age=31536000, immutable")
+    opts
+    |> Keyword.put_new(:cache_control, @default_cache_control)
+    |> Keyword.put_new(:allowed_hosts, [])
   end
 
   @impl true
   def call(conn, opts) do
     conn = fetch_query_params(conn)
-    cache_control = opts[:cache_control] || "public, max-age=31536000, immutable"
+    cache_control = opts[:cache_control] || @default_cache_control
 
-    with {:ok, source, process_opts} <- validate_params(conn.query_params),
+    with {:ok, source, process_opts} <- validate_params(conn, conn.query_params, opts),
          {:ok, binary, mime_type} <- PhoenixImage.Optimizer.process(source, process_opts) do
       conn
       |> put_resp_content_type(mime_type)
@@ -26,40 +31,123 @@ defmodule PhoenixImage.Plug do
       {:error, {:bad_request, reason}} ->
         send_resp(conn, 400, "Invalid parameters: #{reason}")
 
+      {:error, {:forbidden, reason}} ->
+        send_resp(conn, 403, "Forbidden: #{reason}")
+
       {:error, reason} when is_binary(reason) ->
         status = if String.contains?(reason, "status 404"), do: 404, else: 500
         send_resp(conn, status, "Error: #{reason}")
     end
   end
 
-  defp validate_params(%{"src" => source} = params) do
-    options =
-      []
-      |> maybe_put_int(:width, params["w"])
-      |> maybe_put_int(:height, params["h"])
-      |> maybe_put_int(:quality, params["q"])
-      |> maybe_put_format(params["f"])
+  defp validate_params(conn, %{"src" => source} = params, opts) do
+    with {:ok, width} <- parse_dimension("w", params["w"]),
+         {:ok, height} <- parse_dimension("h", params["h"]),
+         {:ok, quality} <- parse_quality(params["q"]),
+         {:ok, format} <- parse_format(params["f"]),
+         {:ok, source_uri} <- normalize_source(source, conn, opts) do
+      options =
+        []
+        |> maybe_put(:width, width)
+        |> maybe_put(:height, height)
+        |> maybe_put(:quality, quality)
+        |> maybe_put(:format, format)
 
-    {:ok, source, options}
-  end
-
-  defp validate_params(_), do: {:error, {:bad_request, "Missing 'src' parameter"}}
-
-  defp maybe_put_int(opts, key, value) when is_binary(value) do
-    case Integer.parse(value) do
-      {int, ""} when int > 0 ->
-        if key == :quality and int > 100, do: opts, else: Keyword.put(opts, key, int)
-
-      _ ->
-        opts
+      {:ok, source_uri, options}
     end
   end
 
-  defp maybe_put_int(opts, _key, _value), do: opts
+  defp validate_params(_conn, _params, _opts), do: {:error, {:bad_request, "Missing 'src' parameter"}}
 
-  defp maybe_put_format(opts, format) when format in ~w(webp avif jpg png) do
-    Keyword.put(opts, :format, String.to_existing_atom(format))
+  defp parse_dimension(_param, nil), do: {:ok, nil}
+
+  defp parse_dimension(param, value) do
+    with {:ok, int} <- parse_positive_int(value),
+         :ok <- validate_max_dimension(param, int) do
+      {:ok, int}
+    end
   end
 
-  defp maybe_put_format(opts, _format), do: opts
+  defp validate_max_dimension(_param, int) when int <= @max_dimension, do: :ok
+
+  defp validate_max_dimension(param, _int),
+    do: {:error, {:bad_request, "#{param} must be <= #{@max_dimension}"}}
+
+  defp parse_quality(nil), do: {:ok, nil}
+
+  defp parse_quality(value) do
+    with {:ok, int} <- parse_positive_int(value),
+         :ok <- validate_quality(int) do
+      {:ok, int}
+    end
+  end
+
+  defp validate_quality(int) when int in 1..100, do: :ok
+  defp validate_quality(_int), do: {:error, {:bad_request, "q must be in range 1..100"}}
+
+  defp parse_format(nil), do: {:ok, nil}
+
+  defp parse_format(format) when format in @allowed_formats do
+    {:ok, String.to_existing_atom(format)}
+  end
+
+  defp parse_format(_format), do: {:error, {:bad_request, "f must be one of webp,avif,jpg,png"}}
+
+  defp parse_positive_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} when int > 0 -> {:ok, int}
+      _ -> {:error, {:bad_request, "must be a positive integer"}}
+    end
+  end
+
+  defp parse_positive_int(_value), do: {:error, {:bad_request, "must be a positive integer"}}
+
+  defp normalize_source(source, conn, opts) when is_binary(source) do
+    uri = URI.parse(source)
+
+    cond do
+      uri.scheme in ["http", "https"] ->
+        validate_allowed_host(uri, conn, opts)
+
+      String.starts_with?(source, "/") ->
+        base = base_url(conn)
+        resolved = URI.merge(base, source)
+        validate_allowed_host(resolved, conn, opts)
+
+      true ->
+        {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
+    end
+  end
+
+  defp normalize_source(_source, _conn, _opts),
+    do: {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
+
+  defp validate_allowed_host(%URI{host: nil}, _conn, _opts),
+    do: {:error, {:bad_request, "src must include a host"}}
+
+  defp validate_allowed_host(%URI{host: host} = uri, conn, opts) do
+    allowed_hosts =
+      opts
+      |> Keyword.get(:allowed_hosts, [])
+      |> Enum.map(&to_string/1)
+
+    same_host? = host == conn.host
+    listed_host? = host in allowed_hosts
+
+    if same_host? or listed_host? do
+      {:ok, URI.to_string(uri)}
+    else
+      {:error, {:forbidden, "src host not allowed"}}
+    end
+  end
+
+  defp maybe_put(opts, _key, nil), do: opts
+  defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
+
+  defp base_url(conn) do
+    scheme = Atom.to_string(conn.scheme)
+    default_port = if conn.scheme == :https, do: 443, else: 80
+    port_part = if conn.port && conn.port != default_port, do: ":#{conn.port}", else: ""
+    "#{scheme}://#{conn.host}#{port_part}"
+  end
 end

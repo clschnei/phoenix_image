@@ -56,8 +56,8 @@ defmodule PhoenixImage.Optimizer do
   defp resize_image(image, nil, nil), do: {:ok, image}
 
   defp resize_image(image, width, height) when is_integer(width) and is_integer(height) do
-    # Smart crop to fill dimensions
-    Image.thumbnail(image, "#{width}x#{height}", crop: :attention)
+    # Fit within the requested box while preserving aspect ratio.
+    Image.thumbnail(image, "#{width}x#{height}", crop: :none)
   end
 
   defp resize_image(image, width, nil) when is_integer(width) do

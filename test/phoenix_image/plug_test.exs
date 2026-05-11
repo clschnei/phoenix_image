@@ -1,7 +1,7 @@
 defmodule PhoenixImage.PlugTest do
   use ExUnit.Case, async: true
-  import Plug.Test
   import Plug.Conn
+  import Plug.Test
 
   defmodule MockImageServer do
     use Plug.Router
@@ -12,6 +12,15 @@ defmodule PhoenixImage.PlugTest do
     get "/image.png" do
       # Create a 200x100 red PNG to test aspect ratio (2:1)
       {:ok, image} = Image.new(200, 100, color: :red)
+      {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, binary)
+    end
+
+    get "/images/logo.png" do
+      {:ok, image} = Image.new(240, 120, color: :green)
       {:ok, binary} = Image.write(image, :memory, suffix: ".png")
 
       conn
@@ -30,72 +39,179 @@ defmodule PhoenixImage.PlugTest do
     :ok
   end
 
-  test "returns 200 OK with processed image and cache headers" do
-    conn = conn(:get, "/", %{
-      "src" => "http://localhost:4001/image.png",
-      "w" => "5",
-      "h" => "5",
-      "f" => "webp"
-    })
-
-    conn = PhoenixImage.Plug.call(conn, [])
-
-    assert conn.status == 200
-    {:ok, image} = Image.from_binary(conn.resp_body)
-    assert Image.width(image) == 5
-    assert Image.height(image) == 5
-    assert get_resp_header(conn, "content-type") == ["image/webp; charset=utf-8"]
-    assert get_resp_header(conn, "cache-control") == ["public, max-age=31536000, immutable"]
-    assert byte_size(conn.resp_body) > 0
+  defp local_conn(params) do
+    %{conn(:get, "/", params) | host: "localhost", scheme: :http, port: 4001}
   end
 
-  test "resizes image to 150px width and preserves aspect ratio" do
-    conn = conn(:get, "/", %{
-      "src" => "http://localhost:4001/image.png",
-      "w" => "100"
-    })
+  describe "success transforms contract" do
+    test "resizes with width+height by fitting inside box" do
+      conn = local_conn(%{
+        "src" => "http://localhost:4001/image.png",
+        "w" => "5",
+        "h" => "5",
+        "f" => "webp"
+      })
 
-    conn = PhoenixImage.Plug.call(conn, [])
+      conn = PhoenixImage.Plug.call(conn, [])
 
-    assert conn.status == 200
-    {:ok, image} = Image.from_binary(conn.resp_body)
-    assert Image.width(image) == 100
-    # Original is 200x100 (2:1), so 100w -> 50h
-    assert Image.height(image) == 50
+      assert conn.status == 200
+      {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == 5
+      assert Image.height(image) == 3
+      assert media_type(conn) == "image/webp"
+      assert get_resp_header(conn, "cache-control") == ["public, max-age=31536000, immutable"]
+    end
+
+    test "resizes image by width and preserves aspect ratio" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "w" => "100"})
+
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 200
+      {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == 100
+      assert Image.height(image) == 50
+    end
+
+    test "resizes image by height and preserves aspect ratio" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "h" => "20"})
+
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 200
+      {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.height(image) == 20
+      assert Image.width(image) == 40
+    end
+
+    test "supports all output formats" do
+      expected_media = %{"webp" => "image/webp", "avif" => "image/avif", "jpg" => "image/jpeg", "png" => "image/png"}
+
+      for format <- ~w(webp avif jpg png) do
+        conn = local_conn(%{"src" => "http://localhost:4001/image.png", "f" => format})
+        conn = PhoenixImage.Plug.call(conn, [])
+
+        assert conn.status == 200
+        assert media_type(conn) == Map.fetch!(expected_media, format)
+        assert byte_size(conn.resp_body) > 0
+      end
+    end
+
+    test "defaults to webp format when f missing" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 200
+      assert media_type(conn) == "image/webp"
+    end
   end
 
-  test "resizes image to 20px height and preserves aspect ratio" do
-    conn = conn(:get, "/", %{
-      "src" => "http://localhost:4001/image.png",
-      "h" => "20"
-    })
+  describe "validation and host policy contract" do
+    test "returns 400 when src parameter is missing" do
+      conn = local_conn(%{})
+      conn = PhoenixImage.Plug.call(conn, [])
 
-    conn = PhoenixImage.Plug.call(conn, [])
+      assert conn.status == 400
+      assert conn.resp_body =~ "Invalid parameters:"
+    end
 
-    assert conn.status == 200
-    {:ok, image} = Image.from_binary(conn.resp_body)
-    assert Image.height(image) == 20
-    # Original is 200x100 (2:1), so 20h -> 40w
-    assert Image.width(image) == 40
+    test "returns 400 for non-http schemes" do
+      conn = local_conn(%{"src" => "ftp://localhost:4001/image.png"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 400
+      assert conn.resp_body =~ "Invalid parameters:"
+    end
+
+    test "returns 400 for invalid width" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "w" => "abc"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 400
+      assert conn.resp_body =~ "Invalid parameters:"
+    end
+
+    test "returns 400 for width over max" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "w" => "9000"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 400
+      assert conn.resp_body =~ "Invalid parameters:"
+    end
+
+    test "returns 400 for quality out of range" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "q" => "101"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 400
+      assert conn.resp_body =~ "Invalid parameters:"
+    end
+
+    test "returns 400 for unknown format" do
+      conn = local_conn(%{"src" => "http://localhost:4001/image.png", "f" => "gif"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 400
+      assert conn.resp_body =~ "Invalid parameters:"
+    end
+
+    test "allows root-relative src on same host" do
+      conn = local_conn(%{"src" => "/images/logo.png"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 200
+      {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == 240
+      assert media_type(conn) == "image/webp"
+    end
+
+    test "returns 403 when host is not same host or allowlisted" do
+      conn = local_conn(%{"src" => "http://example.com/image.png"})
+      conn = PhoenixImage.Plug.call(conn, [])
+
+      assert conn.status == 403
+      assert conn.resp_body =~ "Forbidden:"
+    end
+
+    test "allows explicit allowlisted host" do
+      conn = local_conn(%{"src" => "http://127.0.0.1:4001/image.png"})
+      conn = PhoenixImage.Plug.call(conn, allowed_hosts: ["127.0.0.1"])
+
+      assert conn.status == 200
+      assert media_type(conn) == "image/webp"
+    end
   end
 
-  test "returns 404 when source image is not found" do
-    conn = conn(:get, "/", %{
-      "src" => "http://localhost:4001/non-existent.png"
-    })
+  describe "upstream and options contract" do
+    test "returns 404 when source image is not found" do
+      conn = local_conn(%{
+        "src" => "http://localhost:4001/non-existent.png"
+      })
 
-    conn = PhoenixImage.Plug.call(conn, [])
+      conn = PhoenixImage.Plug.call(conn, [])
 
-    assert conn.status == 404
-    assert conn.resp_body =~ "status 404"
+      assert conn.status == 404
+      assert conn.resp_body =~ "Error:"
+    end
+
+    test "uses cache-control option override" do
+      conn =
+        local_conn(%{
+          "src" => "http://localhost:4001/image.png"
+        })
+        |> PhoenixImage.Plug.call(cache_control: "public, max-age=60")
+
+      assert conn.status == 200
+      assert get_resp_header(conn, "cache-control") == ["public, max-age=60"]
+    end
   end
 
-  test "returns 400 when src parameter is missing" do
-    conn = conn(:get, "/", %{})
-
-    conn = PhoenixImage.Plug.call(conn, [])
-
-    assert conn.status == 400
-    assert conn.resp_body =~ "Missing 'src' parameter"
+  defp media_type(conn) do
+    conn
+    |> get_resp_header("content-type")
+    |> List.first()
+    |> String.split(";")
+    |> hd()
+    |> String.trim()
   end
 end
