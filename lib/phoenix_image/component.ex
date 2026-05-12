@@ -12,21 +12,21 @@ defmodule PhoenixImage.Component do
   @default_image_sizes [16, 32, 48, 64, 96, 128, 256, 384]
   @default_optimize_path "/images/optimize"
 
-  attr :src, :string, required: true
-  attr :alt, :string, required: true
-  attr :width, :integer, default: nil
-  attr :height, :integer, default: nil
-  attr :fill, :boolean, default: false
-  attr :sizes, :string, default: nil
-  attr :quality, :integer, default: nil
-  attr :format, :string, default: "webp", values: ~w(webp avif jpg png)
-  attr :loading, :string, default: "lazy", values: ~w(lazy eager)
-  attr :preload, :boolean, default: false
-  attr :unoptimized, :boolean, default: false
-  attr :upscale, :boolean, default: false
-  attr :path, :string, default: nil
-  attr :allowed_hosts, :list, default: nil
-  attr :rest, :global
+  attr(:src, :string, required: true)
+  attr(:alt, :string, required: true)
+  attr(:width, :integer, default: nil)
+  attr(:height, :integer, default: nil)
+  attr(:fill, :boolean, default: false)
+  attr(:sizes, :string, default: nil)
+  attr(:quality, :integer, default: nil)
+  attr(:format, :string, default: "webp", values: ~w(webp avif jpg png))
+  attr(:loading, :string, default: "lazy", values: ~w(lazy eager))
+  attr(:preload, :boolean, default: false)
+  attr(:unoptimized, :boolean, default: false)
+  attr(:upscale, :boolean, default: false)
+  attr(:path, :string, default: nil)
+  attr(:allowed_hosts, :list, default: nil)
+  attr(:rest, :global)
 
   def image(assigns) do
     attrs = image_attrs(assigns)
@@ -82,7 +82,9 @@ defmodule PhoenixImage.Component do
         :ok
 
       uri.scheme in ["http", "https"] and is_binary(uri.host) ->
-        allowed_hosts = (Map.get(assigns, :allowed_hosts) || component_config()[:allowed_hosts] || []) |> Enum.map(&to_string/1)
+        allowed_hosts =
+          (Map.get(assigns, :allowed_hosts) || component_config()[:allowed_hosts] || [])
+          |> Enum.map(&to_string/1)
 
         if uri.host in allowed_hosts do
           :ok
@@ -159,6 +161,7 @@ defmodule PhoenixImage.Component do
 
       is_integer(width) ->
         candidates = config[:image_sizes] || @default_image_sizes
+
         [width | candidates]
         |> Enum.filter(&(&1 <= width))
         |> Enum.uniq()
