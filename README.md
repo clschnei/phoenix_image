@@ -25,6 +25,18 @@ def deps do
 end
 ```
 
+`PhoenixImage.Component` depends on `:phoenix_live_view`. Add it explicitly if
+you use the component:
+
+```elixir
+def deps do
+  [
+    {:phoenix_image, "~> 0.1.0"},
+    {:phoenix_live_view, "~> 1.0"}
+  ]
+end
+```
+
 ## Usage
 
 ### Demo App
@@ -148,6 +160,22 @@ GET /images/optimize?src=/images/logo.png&w=320
 - **libvips:** This library requires `libvips` to be installed on your system.
   - macOS: `brew install vips`
   - Linux: `apt install libvips-dev` (or equivalent for your distribution)
+
+## Compatibility
+
+- Elixir `~> 1.15`
+- Plug `~> 1.19`
+- Optional component dependency: `phoenix_live_view ~> 1.0`
+- System dependency: `libvips` with desired output codecs (`webp`, `avif`, etc.)
+
+## Security Notes
+
+- Validate `src` inputs and restrict with `:allowed_hosts` for remote fetches.
+- Avoid exposing unrestricted optimizer endpoints on untrusted networks.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
 
 Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
 and published on [HexDocs](https://hexdocs.pm). Once published, the docs can

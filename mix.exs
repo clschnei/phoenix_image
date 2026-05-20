@@ -5,10 +5,13 @@ defmodule PhoenixImage.MixProject do
     [
       app: :phoenix_image,
       version: "0.1.0",
+      description: "On-demand image optimization Plug and component for Phoenix.",
       elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
       deps: deps(),
-      aliases: aliases()
+      aliases: aliases(),
+      package: package(),
+      docs: docs()
     ]
   end
 
@@ -33,7 +36,7 @@ defmodule PhoenixImage.MixProject do
     [
       {:image, "~> 0.63"},
       {:plug, "~> 1.19"},
-      {:phoenix_live_view, "~> 1.0"},
+      {:phoenix_live_view, "~> 1.0", optional: true},
       {:req, "~> 0.5.17"},
       {:bandit, "~> 1.10", only: [:dev, :test]},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
@@ -44,6 +47,25 @@ defmodule PhoenixImage.MixProject do
   defp aliases do
     [
       precommit: ["format --check-formatted", "test", "dialyzer"]
+    ]
+  end
+
+  defp package do
+    [
+      licenses: ["Apache-2.0"],
+      links: %{
+        "GitLab" => "https://gitlab.com/clschnei/phoenix_image"
+      },
+      maintainers: ["clschnei"]
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md", "LICENSE"],
+      source_ref: "v0.1.0",
+      source_url: "https://gitlab.com/clschnei/phoenix_image"
     ]
   end
 end
