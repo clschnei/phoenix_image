@@ -6,6 +6,7 @@ workflow:
 
 stages:
   - test
+  - deploy
 
 precommit:
   stage: test
@@ -45,3 +46,29 @@ latest_deps:
     - mix deps.get
     - mix compile --warnings-as-errors
     - mix test
+
+pages:
+  stage: deploy
+  image: elixir:1.19
+  variables:
+    MIX_ENV: dev
+  cache:
+    key:
+      files:
+        - mix.lock
+    paths:
+      - deps/
+      - _build/
+  script:
+    - mix local.hex --force
+    - mix local.rebar --force
+    - mix deps.get
+    - mix docs
+    - rm -rf public
+    - mkdir -p public
+    - cp -R doc/. public/
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

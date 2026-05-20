@@ -177,6 +177,10 @@ GET /images/optimize?src=/images/logo.png&w=320
 
 Apache-2.0. See [LICENSE](LICENSE).
 
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/phoenix_image>.
+Documentation can be generated locally with:
+
+```bash
+mix docs
+```
+
+Docs are published automatically to GitLab Pages from the default branch.
