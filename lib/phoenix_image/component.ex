@@ -194,7 +194,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
     end
 
     defp component_config do
-      Application.get_env(:phoenix_image, :image_component, [])
+      Application.get_env(:phx_image, :image_component, [])
     end
   end
 else

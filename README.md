@@ -1,7 +1,7 @@
 # PhoenixImage
 
 An on-demand image optimization library for Phoenix applications.
-`phoenix_image` provides a Plug that fetches source images, resizes/transcodes
+`phx_image` provides a Plug that fetches source images, resizes/transcodes
 them, and serves them with caching headers. It also provides a Next.js-like
 `<.image />` function component for Phoenix templates.
 
@@ -15,12 +15,12 @@ them, and serves them with caching headers. It also provides a Next.js-like
 
 ## Installation
 
-The package can be installed by adding `phoenix_image` to your list of dependencies in `mix.exs`:
+The package can be installed by adding `phx_image` to your list of dependencies in `mix.exs`:
 
 ```elixir
 def deps do
   [
-    {:phoenix_image, "~> 0.1.0"}
+    {:phx_image, "~> 0.1.0"}
   ]
 end
 ```
@@ -31,7 +31,7 @@ you use the component:
 ```elixir
 def deps do
   [
-    {:phoenix_image, "~> 0.1.0"},
+    {:phx_image, "~> 0.1.0"},
     {:phoenix_live_view, "~> 1.0"}
   ]
 end
@@ -93,7 +93,7 @@ Required sizing rule:
 Configure component defaults:
 
 ```elixir
-config :phoenix_image, :image_component,
+config :phx_image, :image_component,
   optimize_path: "/images/optimize",
   device_sizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
   image_sizes: [16, 32, 48, 64, 96, 128, 256, 384],

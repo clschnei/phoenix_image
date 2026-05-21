@@ -32,9 +32,9 @@ defmodule PhoenixImage.ComponentTest do
   end
 
   setup do
-    old = Application.get_env(:phoenix_image, :image_component)
+    old = Application.get_env(:phx_image, :image_component)
 
-    Application.put_env(:phoenix_image, :image_component,
+    Application.put_env(:phx_image, :image_component,
       optimize_path: "/images/optimize",
       device_sizes: [320, 640, 1024],
       image_sizes: [16, 32, 64, 128],
@@ -43,9 +43,9 @@ defmodule PhoenixImage.ComponentTest do
 
     on_exit(fn ->
       if is_nil(old) do
-        Application.delete_env(:phoenix_image, :image_component)
+        Application.delete_env(:phx_image, :image_component)
       else
-        Application.put_env(:phoenix_image, :image_component, old)
+        Application.put_env(:phx_image, :image_component, old)
       end
     end)
 

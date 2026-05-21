@@ -1,6 +1,6 @@
 defmodule PhoenixImage do
   @moduledoc """
-  Public entry module for `phoenix_image`.
+  Public entry module for `phx_image`.
 
   This package is primarily used through `PhoenixImage.Plug`, which exposes
   an HTTP API for on-demand image transformation, and `PhoenixImage.Component`,

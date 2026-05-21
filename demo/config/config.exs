@@ -50,7 +50,7 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
-config :phoenix_image, :image_component,
+config :phx_image, :image_component,
   optimize_path: "/images/optimize",
   allowed_hosts: ["localhost", "127.0.0.1", "www.example.com"],
   device_sizes: [640, 750, 828, 1080, 1200, 1920],

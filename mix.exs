@@ -3,7 +3,7 @@ defmodule PhoenixImage.MixProject do
 
   def project do
     [
-      app: :phoenix_image,
+      app: :phx_image,
       version: "0.1.0",
       description: "On-demand image optimization Plug and component for Phoenix.",
       elixir: "~> 1.15",
@@ -53,6 +53,7 @@ defmodule PhoenixImage.MixProject do
 
   defp package do
     [
+      name: "phx_image",
       licenses: ["Apache-2.0"],
       links: %{
         "GitLab" => "https://gitlab.com/clschnei/phoenix_image"
