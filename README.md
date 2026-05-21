@@ -184,3 +184,19 @@ mix docs
 ```
 
 Docs are published automatically to GitLab Pages from the default branch.
+
+## Releasing
+
+Use the custom task to run preflight checks, tag, push, and publish:
+
+```bash
+mix release.publish --yes
+```
+
+Useful flags:
+
+- `--no-publish`: run checks and create/push tag without publishing to Hex.
+- `--no-tag`: publish without creating a tag.
+- `--no-push`: avoid pushing `HEAD` and tag.
+- `--skip-precommit`: skip `mix precommit`.
+- `--remote origin`: choose push remote.

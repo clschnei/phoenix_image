@@ -11,7 +11,8 @@ defmodule PhoenixImage.MixProject do
       deps: deps(),
       aliases: aliases(),
       package: package(),
-      docs: docs()
+      docs: docs(),
+      dialyzer: [plt_add_apps: [:mix]]
     ]
   end
 
