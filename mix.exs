@@ -38,7 +38,7 @@ defmodule PhoenixImage.MixProject do
       {:image, "~> 0.63"},
       {:plug, "~> 1.19"},
       {:phoenix_live_view, "~> 1.0", optional: true},
-      {:req, "~> 0.5.17"},
+      {:req, "~> 0.7.4"},
       {:bandit, "~> 1.10", only: [:dev, :test]},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.40.2", only: :dev, runtime: false}
