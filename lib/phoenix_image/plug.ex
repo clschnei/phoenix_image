@@ -26,6 +26,9 @@ defmodule PhoenixImage.Plug do
   - `403` disallowed source host.
   - `404` source not found upstream.
   - `500` upstream or processing error.
+  - `503` optimization capacity exhausted or unavailable, with `Retry-After: 1`
+    and `Cache-Control: no-store`. See `PhoenixImage.Optimizer` for the per-node
+    admission limit and startup configuration.
   """
   import Plug.Conn
 
@@ -59,6 +62,13 @@ defmodule PhoenixImage.Plug do
 
       {:error, {:forbidden, reason}} ->
         send_resp(conn, 403, "Forbidden: #{reason}")
+
+      {:error, reason} when reason in [:busy, :unavailable] ->
+        conn
+        |> put_resp_header("retry-after", "1")
+        |> put_resp_header("cache-control", "no-store")
+        |> send_resp(503, "Image optimization unavailable")
+        |> halt()
 
       {:error, reason} when is_binary(reason) ->
         status = if String.contains?(reason, "status 404"), do: 404, else: 500

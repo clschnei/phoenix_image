@@ -154,6 +154,35 @@ GET /images/optimize?src=/images/logo.png&w=320
 - `403 Forbidden`: `src` host is not same-host and not in `:allowed_hosts`.
 - `404 Not Found`: upstream source returned 404.
 - `500 Internal Server Error`: upstream/image-processing failures.
+- `503 Service Unavailable`: optimization capacity is full or unavailable.
+  The response body is `Image optimization unavailable`, with `Retry-After: 1`
+  and `Cache-Control: no-store`.
+
+### Concurrent Optimization
+
+```elixir
+config :phx_image, max_concurrent_jobs: 2
+```
+
+The default is `2`. The setting must be a positive integer and is read when
+`:phx_image` starts. The application starts the controller automatically, with
+no consumer supervision changes or LiveView dependency. If your runtime
+disables automatic application startup, call
+`Application.ensure_all_started(:phx_image)` before using the optimizer.
+
+Plug requests and direct `PhoenixImage.Optimizer.process/2` calls share the same
+per-BEAM-node limit. A permit covers the pipeline from before the upstream fetch
+through encoding. When full, the controller immediately returns `{:error, :busy}`
+without queuing the job or fetching its source. If admission is unavailable,
+the optimizer returns `{:error, :unavailable}`. The Plug maps both errors to 503.
+
+Each admitted job runs in a supervised task, and the controller monitors the
+caller to reclaim capacity if the caller exits. If the controller crashes, its
+supervisor shuts down the old job processes before restarting admission. In-flight
+calls interrupted by this shutdown return `{:error, :unavailable}`. The limit
+bounds concurrent pipelines; individual images can still use substantial memory
+and libvips manages its own native threads. Native work already underway may take
+time to stop.
 
 ## Requirements
 

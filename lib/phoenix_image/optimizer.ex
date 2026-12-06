@@ -1,10 +1,23 @@
 defmodule PhoenixImage.Optimizer do
   @moduledoc """
   Internal image processing engine used by `PhoenixImage.Plug`.
+
+  All calls share a per-node pipeline limit, set at `:phx_image` startup by
+  `config :phx_image, max_concurrent_jobs: 2`. The default is `2`; the value
+  must be a positive integer. The application starts the controller automatically,
+  including without LiveView. If automatic application startup is disabled, start
+  `:phx_image` before calling the optimizer.
+
+  Admission happens before fetching, and full capacity is rejected immediately.
+  This limits concurrent pipelines, without limiting per-image memory use or
+  native libvips threads. If the controller crashes, its supervisor shuts down
+  the old job processes before reopening admission. Already-running native image
+  work may take time to stop.
   """
 
   @doc """
-  Fetches and processes an image from `source`.
+  Fetches and processes an image from `source`, returning the result synchronously.
+  The pipeline runs in a supervised task.
 
   Supported options:
 
@@ -19,11 +32,16 @@ defmodule PhoenixImage.Optimizer do
 
   - `{:ok, binary, mime_type, metadata}` on success
   - `{:error, reason}` on fetch/processing failures
+  - `{:error, :busy}` when all permits are in use
+  - `{:error, :unavailable}` when the controller is unavailable or the job is
+    interrupted by a shutdown
   """
   def process(source, options \\ []) do
-    with {:ok, binary} <- fetch_image(source) do
-      do_process(binary, options)
-    end
+    PhoenixImage.Admission.run(fn ->
+      with {:ok, binary} <- fetch_image(source) do
+        do_process(binary, options)
+      end
+    end)
   end
 
   defp fetch_image(source) do
