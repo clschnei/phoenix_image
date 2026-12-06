@@ -28,6 +28,24 @@ defmodule PhoenixImage.PlugTest do
       |> send_resp(200, binary)
     end
 
+    get "/object.json" do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, ~s({"error":"Image unavailable"}))
+    end
+
+    get "/array.json" do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, ~s(["Image unavailable"]))
+    end
+
+    get "/malformed.png" do
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, <<137, "PNG\r\n", 26, 10>>)
+    end
+
     match _ do
       send_resp(conn, 404, "Not Found")
     end
@@ -242,6 +260,33 @@ defmodule PhoenixImage.PlugTest do
   end
 
   describe "upstream and options contract" do
+    for path <- ~w(/object.json /array.json /malformed.png) do
+      test "returns controlled optimizer and Plug errors for #{path}" do
+        source = "http://localhost:4001" <> unquote(path)
+
+        assert {:error, "Image processing failed: " <> reason} =
+                 PhoenixImage.Optimizer.process(source)
+
+        conn = PhoenixImage.Plug.call(local_conn(%{"src" => source}), [])
+
+        assert conn.status == 500
+        assert conn.resp_body == "Error: Image processing failed: " <> reason
+      end
+    end
+
+    test "rejects a non-binary body returned by a custom Req response step" do
+      source =
+        Req.new(url: "http://localhost:4001/object.json")
+        |> Req.Request.append_response_steps(
+          parse_json: fn {request, response} ->
+            {request, %{response | body: Jason.decode!(response.body)}}
+          end
+        )
+
+      assert {:error, "Failed to fetch image: expected a binary body"} =
+               PhoenixImage.Optimizer.process(source)
+    end
+
     test "returns 404 when source image is not found" do
       conn =
         local_conn(%{
