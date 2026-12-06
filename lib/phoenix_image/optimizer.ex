@@ -27,8 +27,9 @@ defmodule PhoenixImage.Optimizer do
   end
 
   defp fetch_image(source) do
-    case Req.get(source) do
-      {:ok, %{status: 200, body: body}} -> {:ok, body}
+    case Req.get(source, decode_body: false) do
+      {:ok, %{status: 200, body: body}} when is_binary(body) -> {:ok, body}
+      {:ok, %{status: 200}} -> {:error, "Failed to fetch image: expected a binary body"}
       {:ok, %{status: status}} -> {:error, "Failed to fetch image: status #{status}"}
       {:error, reason} -> {:error, "Failed to fetch image: #{inspect(reason)}"}
     end
