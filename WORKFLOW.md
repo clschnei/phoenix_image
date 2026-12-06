@@ -1,0 +1,147 @@
+---
+# Setup:
+#   Export SORTIE_GITLAB_TOKEN with GitLab's api scope.
+#   Ensure git can clone and push using your configured credentials.
+#   Create the agent-ready and in-progress labels in GitLab.
+#   sortie validate ./WORKFLOW.md
+#   sortie --dry-run ./WORKFLOW.md
+#   sortie ./WORKFLOW.md
+tracker:
+  kind: gitlab
+  api_key: $SORTIE_GITLAB_TOKEN
+  project: clschnei/phoenix_image
+  active_states:
+    - agent-ready
+    - in-progress
+  in_progress_state: in-progress
+  handoff_state: review
+  terminal_states:
+    - done
+    - wontfix
+
+polling:
+  interval_ms: 30000
+
+notifications:
+  - kind: tracker_comment
+    events: [budget.held]
+
+workspace:
+  root: ./.sortie/workspaces
+
+hooks:
+  after_create: |
+    set -eu
+    git clone "${SORTIE_REPO_URL:-https://gitlab.com/clschnei/phoenix_image.git}" .
+    # Keep Sortie runtime files out of commits even before this workflow lands upstream.
+    printf '\n/.sortie/\n/.sortie.db*\n' >> .git/info/exclude
+  before_run: |
+    set -eu
+    branch="sortie/${SORTIE_ISSUE_IDENTIFIER}"
+    git fetch origin
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+      git checkout "$branch"
+    elif git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+      git checkout -b "$branch" --track "origin/$branch"
+    else
+      git checkout -b "$branch" origin/main
+    fi
+    mise trust
+    mise install
+    mise exec -- mix local.hex --force
+    mise exec -- mix local.rebar --force
+    mise exec -- mix deps.get
+  timeout_ms: 600000
+
+agent:
+  kind: agent-client-protocol
+  command: mise exec -- opencode acp
+  max_concurrent_agents: 1
+  max_turns: 3
+  max_sessions: 3
+  turn_timeout_ms: 3600000
+  stall_timeout_ms: 600000
+
+agent-client-protocol:
+  permissions: approve-all
+  # Uses OpenCode's provider credentials with a pinned model and reasoning effort.
+  env:
+    OPENCODE_DISABLE_AUTOUPDATE: "true"
+    OPENCODE_CONFIG_CONTENT: |
+      {
+        "$schema": "https://opencode.ai/config.json",
+        "default_agent": "build",
+        "model": "openai/gpt-6.2-sol",
+        "agents": {
+          "build": {
+            "model": "openai/gpt-6.2-sol#medium"
+          }
+        }
+      }
+---
+
+You are implementing a GitLab issue in the phoenix_image Elixir library.
+This is an unattended session in an isolated clone.
+
+## Task
+
+**#{{ .issue.identifier }}: {{ .issue.title }}**
+
+{{ .issue.description }}
+{{ if .issue.url }}
+Issue: {{ .issue.url }}
+{{ end }}
+
+## Working rules
+
+- Read AGENTS.md, mix.exs, and the relevant existing code before making changes.
+- Follow the repository's conventions and keep changes focused on this issue.
+- Inspect git status and recent commits first. Preserve work from earlier attempts.
+  Do not reset the branch or discard uncommitted changes.
+- Work on `sortie/{{ .issue.identifier }}`.
+- Use `mise exec --` for Mix commands so the pinned Erlang and Elixir versions apply.
+- Add or update meaningful tests when behavior changes. Tests must use local fixtures
+  or the mock image server rather than external image URLs.
+- Make reasonable decisions from existing conventions. If blocked, report the
+  concrete blocker rather than claiming completion.
+
+## Verification
+
+Run the checks used by the project's precommit CI job:
+
+```sh
+MIX_ENV=test mise exec -- mix compile --warnings-as-errors
+mise exec -- mix precommit
+MIX_ENV=test mise exec -- mix compile --no-optional-deps --warnings-as-errors
+```
+
+`mix precommit` checks formatting, runs tests, and runs Dialyzer. Allow time for
+the initial PLT build. Fix failures caused by your changes.
+
+## Delivery
+
+After implementation and verification succeed:
+
+1. Review the diff and stage only task-related files.
+2. Commit the changes with a descriptive commit message.
+3. Push `sortie/{{ .issue.identifier }}` to origin with `git push -u origin HEAD`.
+   Preserve existing remote work; do not force-push.
+4. Report the commit, branch, verification results, and any remaining limitations.
+   Do not report successful delivery unless the push succeeded.
+
+The operator opens the merge request from the pushed branch. Sortie manages
+issue-state transitions; leave those to the orchestrator.
+
+{{ if .run.is_continuation }}
+## Continuation
+
+This is turn {{ .run.turn_number }} of {{ .run.max_turns }}.
+Continue from the existing workspace and conversation. If the work is already
+verified and pushed, report that result without creating redundant changes.
+{{ end }}
+{{ if .attempt }}
+## Retry
+
+An earlier attempt ran. Inspect its changes, commits, and available error output
+before proceeding. Reuse completed work and address the cause of the failure.
+{{ end }}

@@ -1,3 +1,11 @@
 [tools]
 erlang = "29.1"
 elixir = "1.20.4-otp-29"
+"github:sortie-ai/sortie" = "1.32.0"
+
+[env]
+_.file = { path = ".env.sortie", redact = true }
+
+[tasks.sortie]
+description = "Run Sortie with the project's environment and workflow"
+run = "sortie ./WORKFLOW.md"

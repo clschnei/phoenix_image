@@ -22,3 +22,7 @@ erl_crash.dump
 # Ignore package tarball (built via "mix hex.build").
 phoenix_image-*.tar
 
+# Sortie workspaces and local SQLite state.
+/.sortie/
+/.sortie.db*
+/.env.sortie
