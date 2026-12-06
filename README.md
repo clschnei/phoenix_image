@@ -154,32 +154,43 @@ GET /images/optimize?src=/images/logo.png&w=320
 - `403 Forbidden`: `src` host is not same-host and not in `:allowed_hosts`.
 - `404 Not Found`: upstream source returned 404.
 - `500 Internal Server Error`: upstream/image-processing failures.
-- `503 Service Unavailable`: optimization capacity is full or unavailable.
-  The response body is `Image optimization unavailable`, with `Retry-After: 1`
-  and `Cache-Control: no-store`.
+- `503 Service Unavailable`: `Image optimization queue full`,
+  `Image optimization queue wait expired`, or `Image optimization unavailable`.
+  These responses include `Retry-After: 1` and `Cache-Control: no-store`.
 
 ### Concurrent Optimization
 
 ```elixir
-config :phx_image, max_concurrent_jobs: 2
+config :phx_image,
+  max_concurrent_jobs: 2,
+  max_queued_jobs: 20,
+  queue_timeout: 5_000
 ```
 
-The default is `2`. The setting must be a positive integer and is read when
-`:phx_image` starts. The application starts the controller automatically, with
+The values shown are the startup defaults. `max_concurrent_jobs` and
+`queue_timeout` (milliseconds) must be positive integers. `max_queued_jobs` must
+be a non-negative integer; zero disables waiting. Invalid values prevent startup.
+The `:phx_image` application starts the controller automatically, with
 no consumer supervision changes or LiveView dependency. If your runtime
 disables automatic application startup, call
 `Application.ensure_all_started(:phx_image)` before using the optimizer.
 
 Plug requests and direct `PhoenixImage.Optimizer.process/2` calls share the same
 per-BEAM-node limit. A permit covers the pipeline from before the upstream fetch
-through encoding. When full, the controller immediately returns `{:error, :busy}`
-without queuing the job or fetching its source. If admission is unavailable,
-the optimizer returns `{:error, :unavailable}`. The Plug maps both errors to 503.
+through encoding. When all permits are in use, requests wait synchronously in
+FIFO admission order without fetching their sources. A full queue returns
+`{:error, :busy}` immediately. If admission takes too long, the optimizer
+returns `{:error, :queue_timeout}`; this deadline covers waiting, including time
+in the controller's mailbox, and does not apply to active work. If admission is
+unavailable, the optimizer returns `{:error, :unavailable}`. The Plug maps all
+three errors to 503. The queue absorbs short bursts without increasing throughput.
+Keep the queue wait below your deployment's HTTP request timeout.
 
-Each admitted job runs in a supervised task, and the controller monitors the
-caller to reclaim capacity if the caller exits. If the controller crashes, its
-supervisor shuts down the old job processes before restarting admission. In-flight
-calls interrupted by this shutdown return `{:error, :unavailable}`. The limit
+Each admitted job runs in a supervised task. The controller monitors callers
+to remove abandoned waiters and reclaim active permits after their workers stop.
+If the controller crashes, its supervisor shuts down the old job processes
+before restarting admission. Waiting calls and calls interrupted by this shutdown
+return `{:error, :unavailable}`. The limit
 bounds concurrent pipelines; individual images can still use substantial memory
 and libvips manages its own native threads. Native work already underway may take
 time to stop.

@@ -7,6 +7,7 @@ defmodule PhoenixImage.AdmissionTest do
   alias PhoenixImage.{Admission, Optimizer}
 
   @timeout 5_000
+  @settings [:max_concurrent_jobs, :max_queued_jobs, :queue_timeout]
 
   defmodule Upstream do
     import Plug.Conn
@@ -30,23 +31,28 @@ defmodule PhoenixImage.AdmissionTest do
   end
 
   setup tags do
-    previous = Application.fetch_env(:phx_image, :max_concurrent_jobs)
+    previous = Map.new(@settings, &{&1, Application.fetch_env(:phx_image, &1)})
     :ok = Application.stop(:phx_image)
 
     on_exit(fn ->
       Application.stop(:phx_image)
 
-      case previous do
-        {:ok, value} -> Application.put_env(:phx_image, :max_concurrent_jobs, value)
-        :error -> Application.delete_env(:phx_image, :max_concurrent_jobs)
+      for {key, setting} <- previous do
+        case setting do
+          {:ok, value} -> Application.put_env(:phx_image, key, value)
+          :error -> Application.delete_env(:phx_image, key)
+        end
       end
 
       :ok = Application.start(:phx_image)
     end)
 
-    case tags do
-      %{limit: limit} -> Application.put_env(:phx_image, :max_concurrent_jobs, limit)
-      %{} -> Application.delete_env(:phx_image, :max_concurrent_jobs)
+    for key <- @settings do
+      Application.delete_env(:phx_image, key)
+    end
+
+    for {key, value} <- tags[:settings] || [] do
+      Application.put_env(:phx_image, key, value)
     end
 
     if tags[:start_app] != false do
@@ -63,31 +69,67 @@ defmodule PhoenixImage.AdmissionTest do
     %{url: "http://127.0.0.1:#{port}", image: binary}
   end
 
-  test "default allows two concurrent fetches and rejects a third before upstream", %{url: url} do
+  test "default startup settings" do
+    assert %{max_concurrent_jobs: 2, max_queued_jobs: 20, queue_timeout: 5_000} =
+             :sys.get_state(Admission)
+  end
+
+  @tag settings: [max_concurrent_jobs: 2, max_queued_jobs: 2]
+  test "two active jobs and a bounded FIFO queue shared by the optimizer and Plug", %{url: url} do
+    controller = Process.whereis(Admission)
+    observe_messages(controller)
     first = Task.async(fn -> optimize(url <> "/hold/first") end)
     assert_receive {:upstream, "/hold/first", first_upstream}, @timeout
 
     second = Task.async(fn -> optimize(url <> "/hold/second") end)
     assert_receive {:upstream, "/hold/second", second_upstream}, @timeout
 
-    assert {:error, :busy} = optimize(url <> "/next")
-    refute_received {:upstream, "/next", _}
+    third = Task.async(fn -> optimize(url <> "/hold/third") end)
+    {permit, _, _, _, timer} = assert_waiting(controller, third.pid)
+    fourth = Task.async(fn -> plug(url, "/hold/fourth") end)
+    assert_waiting(controller, fourth.pid)
+    assert %{jobs: jobs, waiting: [_, _]} = :sys.get_state(controller)
+    assert map_size(jobs) == 2
+    refute_received {:upstream, "/hold/third", _}
+    refute_received {:upstream, "/hold/fourth", _}
+
+    assert {:error, :busy} = optimize(url <> "/rejected")
+    assert_503(plug(url, "/also-rejected"), "Image optimization queue full")
 
     send(first_upstream, :respond)
     assert {:ok, _, "image/png", %{upscale_skipped: false}} = Task.await(first)
-    assert {:ok, _, "image/png", _} = optimize(url <> "/next")
-    assert_receive {:upstream, "/next", _}, @timeout
+    assert_receive {:upstream, "/hold/third", third_upstream}, @timeout
+    refute_received {:upstream, "/hold/fourth", _}
+
+    # A timer already delivered when its waiter was promoted is harmless.
+    send(controller, {:timeout, timer, permit})
+    fifth = Task.async(fn -> optimize(url <> "/hold/fifth") end)
+    assert_waiting(controller, fifth.pid)
+    refute_received {:upstream, "/hold/fifth", _}
 
     send(second_upstream, :respond)
     assert {:ok, _, "image/png", _} = Task.await(second)
+    assert_receive {:upstream, "/hold/fourth", fourth_upstream}, @timeout
+    refute_received {:upstream, "/hold/fifth", _}
+
+    send(third_upstream, :respond)
+    assert {:ok, _, "image/png", _} = Task.await(third)
+    assert_receive {:upstream, "/hold/fifth", fifth_upstream}, @timeout
+
+    send(fourth_upstream, :respond)
+    assert %{status: 200, halted: false} = Task.await(fourth)
+    send(fifth_upstream, :respond)
+    assert {:ok, _, "image/png", _} = Task.await(fifth)
+    refute_received {:upstream, "/rejected", _}
+    refute_received {:upstream, "/also-rejected", _}
   end
 
-  @tag limit: 1
-  test "the Plug halts a 503 when full and succeeds after the permit is released", %{url: url} do
+  @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 0]
+  test "zero queue capacity rejects immediately when the sole permit is in use", %{url: url} do
     task = Task.async(fn -> optimize(url <> "/hold") end)
     assert_receive {:upstream, "/hold", upstream}, @timeout
 
-    assert_503(plug(url))
+    assert_503(plug(url), "Image optimization queue full")
     refute_received {:upstream, "/next", _}
 
     send(upstream, :respond)
@@ -96,7 +138,81 @@ defmodule PhoenixImage.AdmissionTest do
     assert_receive {:upstream, "/next", _}, @timeout
   end
 
-  @tag limit: 1
+  @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 1, queue_timeout: 300]
+  test "queue expiry returns a controlled error, halts the Plug, and frees the queue position",
+       %{url: url} do
+    active = Task.async(fn -> optimize(url <> "/hold") end)
+    assert_receive {:upstream, "/hold", upstream}, @timeout
+
+    assert {:error, :queue_timeout} = optimize(url <> "/expired")
+    assert_503(plug(url, "/expired-plug"), "Image optimization queue wait expired")
+    assert %{queue_timeout: 300, waiting: []} = :sys.get_state(Admission)
+
+    send(upstream, :respond)
+    assert {:ok, _, "image/png", _} = Task.await(active)
+    assert {:ok, _, "image/png", _} = optimize(url <> "/next")
+    assert_receive {:upstream, "/next", _}, @timeout
+    refute_received {:upstream, "/expired", _}
+    refute_received {:upstream, "/expired-plug", _}
+  end
+
+  @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 1]
+  test "release skips an elapsed deadline before its timer is delivered", %{url: url} do
+    controller = Process.whereis(Admission)
+    observe_messages(controller)
+    active = Task.async(fn -> optimize(url <> "/hold") end)
+    assert_receive {:upstream, "/hold", upstream}, @timeout
+    expired = Task.async(fn -> optimize(url <> "/expired") end)
+    {permit, from, job, _deadline, timer} = assert_waiting(controller, expired.pid)
+
+    # Move the deadline into the past without delivering the timer.
+    :sys.replace_state(controller, fn state ->
+      %{state | waiting: [{permit, from, job, System.monotonic_time(:millisecond) - 1, timer}]}
+    end)
+
+    send(upstream, :respond)
+    assert {:ok, _, "image/png", _} = Task.await(active)
+    assert {:error, :queue_timeout} = Task.await(expired)
+    assert %{waiting: []} = :sys.get_state(controller)
+
+    # Simulate a request that already spent its entire budget in the mailbox.
+    entered_at = System.monotonic_time(:millisecond) - 5_000
+
+    assert {:error, :queue_timeout} =
+             GenServer.call(
+               controller,
+               {:run, fn -> flunk("expired work started") end, entered_at}
+             )
+
+    assert {:ok, _, "image/png", _} = optimize(url <> "/next")
+    refute_received {:upstream, "/expired", _}
+  end
+
+  @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 1]
+  test "a terminated waiter frees its position and never starts work", %{url: url} do
+    controller = Process.whereis(Admission)
+    observe_messages(controller)
+    active = Task.async(fn -> optimize(url <> "/hold") end)
+    assert_receive {:upstream, "/hold", upstream}, @timeout
+    {owner, monitor} = spawn_monitor(fn -> optimize(url <> "/cancelled") end)
+    {permit, _, _, _, timer} = assert_waiting(controller, owner)
+
+    Process.exit(owner, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^owner, :killed}, @timeout
+    assert_receive {:system_input, ^controller, {:DOWN, ^permit, :process, ^owner, :killed}}
+    assert %{waiting: []} = :sys.get_state(controller)
+
+    replacement = Task.async(fn -> optimize(url <> "/next") end)
+    assert_waiting(controller, replacement.pid)
+    send(controller, {:timeout, timer, permit})
+    send(upstream, :respond)
+
+    assert {:ok, _, "image/png", _} = Task.await(active)
+    assert {:ok, _, "image/png", _} = Task.await(replacement)
+    refute_received {:upstream, "/cancelled", _}
+  end
+
+  @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 0]
   test "fetch errors, decode errors, and exceptions release the permit", %{url: url} do
     controller = Process.whereis(Admission)
 
@@ -113,7 +229,7 @@ defmodule PhoenixImage.AdmissionTest do
     assert Process.whereis(Admission) == controller
   end
 
-  @tag limit: 1
+  @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 0]
   test "caller death reclaims capacity and stale messages cannot release the next permit",
        %{image: image, url: url} do
     controller = Process.whereis(Admission)
@@ -122,7 +238,7 @@ defmodule PhoenixImage.AdmissionTest do
     {owner, owner_ref} = spawn_monitor(fn -> optimize(source) end)
     assert_receive {:executing, worker}, @timeout
 
-    {1, jobs} = :sys.get_state(controller)
+    %{jobs: jobs} = :sys.get_state(controller)
     [{permit, {{^owner, _}, ^worker, worker_ref}}] = Map.to_list(jobs)
 
     Process.exit(owner, :kill)
@@ -143,16 +259,19 @@ defmodule PhoenixImage.AdmissionTest do
     assert {:ok, _, "image/png", _} = Task.await(next)
   end
 
-  @tag limit: 1
+  @tag settings: [max_concurrent_jobs: 1]
   test "controller crash interrupts old work before supervised admission reopens",
        %{image: image, url: url} do
     parent = Process.whereis(PhoenixImage.Supervisor)
     controller = Process.whereis(Admission)
     observe_messages(parent)
+    observe_messages(controller)
     source = held_source(url, image)
     task = Task.async(fn -> optimize(source) end)
     assert_receive {:executing, worker}, @timeout
     monitor = Process.monitor(worker)
+    queued = Task.async(fn -> optimize(url <> "/queued") end)
+    assert_waiting(controller, queued.pid)
 
     :ok = :sys.suspend(parent)
 
@@ -163,7 +282,8 @@ defmodule PhoenixImage.AdmissionTest do
       assert Process.alive?(worker)
       assert {:error, :unavailable} = optimize(url <> "/next")
       assert {:error, :unavailable} = Task.await(task)
-      assert_503(plug(url))
+      assert {:error, :unavailable} = Task.await(queued)
+      assert_503(plug(url), "Image optimization unavailable")
       refute_received {:upstream, "/next", _}
     after
       :ok = :sys.resume(parent)
@@ -174,9 +294,10 @@ defmodule PhoenixImage.AdmissionTest do
 
     assert_restarted(parent, controller)
     assert {:ok, _, "image/png", _} = optimize(url <> "/next")
+    refute_received {:upstream, "/queued", _}
   end
 
-  @tag limit: 1
+  @tag settings: [max_concurrent_jobs: 1]
   test "worker supervisor failure also drains old work", %{image: image, url: url} do
     parent = Process.whereis(PhoenixImage.Supervisor)
     controller = Process.whereis(Admission)
@@ -198,15 +319,27 @@ defmodule PhoenixImage.AdmissionTest do
 
   @tag start_app: false
   test "rejects invalid startup configuration" do
-    for value <- [0, -1, 2.0, "2", nil] do
-      Application.put_env(:phx_image, :max_concurrent_jobs, value)
+    for key <- @settings,
+        value <- [-1, 2.0, "2", nil] ++ if(key == :max_queued_jobs, do: [], else: [0]) do
+      Application.put_env(:phx_image, key, value)
 
       assert {:error, {reason, {PhoenixImage.Application, :start, [:normal, []]}}} =
                Application.start(:phx_image)
 
-      assert reason =~ "max_concurrent_jobs must be a positive integer"
+      requirement = if key == :max_queued_jobs, do: "non-negative", else: "positive"
+      assert reason =~ "#{key} must be a #{requirement} integer"
       assert Process.whereis(Admission) == nil
+      Application.delete_env(:phx_image, key)
     end
+  end
+
+  defp assert_waiting(controller, owner) do
+    assert_receive {:system_input, ^controller, {:"$gen_call", {^owner, _}, {:run, _, _}}},
+                   @timeout
+
+    assert %{waiting: waiting} = :sys.get_state(controller)
+    assert waiter = Enum.find(waiting, fn {_, {pid, _}, _, _, _} -> pid == owner end)
+    waiter
   end
 
   defp observe_messages(server) do
@@ -251,13 +384,13 @@ defmodule PhoenixImage.AdmissionTest do
 
   defp optimize(source), do: Optimizer.process(source, format: :png)
 
-  defp plug(url) do
-    %{conn(:get, "/", %{"src" => url <> "/next", "f" => "png"}) | host: "127.0.0.1"}
+  defp plug(url, path \\ "/next") do
+    %{conn(:get, "/", %{"src" => url <> path, "f" => "png"}) | host: "127.0.0.1"}
     |> PhoenixImage.Plug.call([])
   end
 
-  defp assert_503(conn) do
-    assert %{status: 503, halted: true, resp_body: "Image optimization unavailable"} = conn
+  defp assert_503(conn, body) do
+    assert %{status: 503, halted: true, resp_body: ^body} = conn
     assert get_resp_header(conn, "retry-after") == ["1"]
     assert get_resp_header(conn, "cache-control") == ["no-store"]
   end
