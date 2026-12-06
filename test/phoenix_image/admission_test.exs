@@ -229,6 +229,16 @@ defmodule PhoenixImage.AdmissionTest do
     assert Process.whereis(Admission) == controller
   end
 
+  test "a supervised job can use the optimizer caller's private Req stub",
+       %{image: image, url: url} do
+    Req.Test.expect(__MODULE__, fn conn -> send_resp(conn, 200, image) end)
+    source = Req.new(url: url <> "/stubbed", plug: {Req.Test, __MODULE__})
+
+    assert {:ok, _, "image/png", _} = Task.await(Task.async(fn -> optimize(source) end))
+    assert :ok = Req.Test.verify!(__MODULE__)
+    refute_received {:upstream, "/stubbed", _}
+  end
+
   @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 0]
   test "caller death reclaims capacity and stale messages cannot release the next permit",
        %{image: image, url: url} do

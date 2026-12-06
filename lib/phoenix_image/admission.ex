@@ -16,9 +16,20 @@ defmodule PhoenixImage.Admission do
   end
 
   defp request(job) do
+    entered_at = now()
+
+    # Task.Supervisor sees the controller as the caller. Preserve the optimizer
+    # caller chain for process ownership lookups such as Req.Test's private stubs.
+    callers = [self() | Process.get(:"$callers", [])]
+
+    run_job = fn ->
+      Process.put(:"$callers", callers)
+      job.()
+    end
+
     # The server decides whether the request expired or owns a permit. A call
     # timeout would let the caller abandon a still-admissible request.
-    GenServer.call(__MODULE__, {:run, job, now()}, :infinity)
+    GenServer.call(__MODULE__, {:run, run_job, entered_at}, :infinity)
   catch
     :exit, _reason -> {:error, :unavailable}
   end
