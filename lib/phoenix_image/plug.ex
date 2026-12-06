@@ -26,6 +26,10 @@ defmodule PhoenixImage.Plug do
   - `403` disallowed source host.
   - `404` source not found upstream.
   - `500` upstream or processing error.
+  - `503` optimization queue full, queue wait expired, or optimization unavailable.
+    These responses halt the connection and include `Retry-After: 1` and
+    `Cache-Control: no-store`. See `PhoenixImage.Optimizer` for the per-node FIFO
+    queue and startup configuration.
   """
   import Plug.Conn
 
@@ -60,11 +64,22 @@ defmodule PhoenixImage.Plug do
       {:error, {:forbidden, reason}} ->
         send_resp(conn, 403, "Forbidden: #{reason}")
 
+      {:error, reason} when reason in [:busy, :queue_timeout, :unavailable] ->
+        conn
+        |> put_resp_header("retry-after", "1")
+        |> put_resp_header("cache-control", "no-store")
+        |> send_resp(503, unavailable_message(reason))
+        |> halt()
+
       {:error, reason} when is_binary(reason) ->
         status = if String.contains?(reason, "status 404"), do: 404, else: 500
         send_resp(conn, status, "Error: #{reason}")
     end
   end
+
+  defp unavailable_message(:busy), do: "Image optimization queue full"
+  defp unavailable_message(:queue_timeout), do: "Image optimization queue wait expired"
+  defp unavailable_message(:unavailable), do: "Image optimization unavailable"
 
   defp validate_params(conn, %{"src" => source} = params, opts) do
     with {:ok, width} <- parse_dimension("w", params["w"]),

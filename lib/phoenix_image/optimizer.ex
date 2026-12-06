@@ -1,10 +1,38 @@
 defmodule PhoenixImage.Optimizer do
   @moduledoc """
   Internal image processing engine used by `PhoenixImage.Plug`.
+
+  All calls share a per-BEAM-node admission controller. The `:phx_image`
+  application starts it automatically, including without LiveView. If automatic
+  application startup is disabled, start `:phx_image` before using the optimizer.
+
+  Startup configuration and defaults:
+
+      config :phx_image,
+        max_concurrent_jobs: 2,
+        max_queued_jobs: 20,
+        queue_timeout: 5_000
+
+  Concurrency and queue timeout (in milliseconds) must be positive integers.
+  Queue capacity is a non-negative integer; zero disables waiting. Invalid
+  settings prevent startup. Admission happens before fetching. When all permits
+  are in use, requests wait in FIFO admission order without fetching. The
+  waiting deadline includes time spent in the controller's mailbox and stops at
+  admission. A full queue rejects new requests immediately. Waiting absorbs
+  bursts without increasing throughput; keep the queue wait below your HTTP
+  request timeout. The Plug returns HTTP 503 for a full queue, expired wait,
+  or unavailable controller.
+
+  This limits concurrent pipelines, without limiting per-image memory use or
+  native libvips threads. If the controller crashes, waiting calls receive
+  `{:error, :unavailable}` and its supervisor shuts down the old job processes
+  before reopening admission. Already-running native image work may take time
+  to stop.
   """
 
   @doc """
-  Fetches and processes an image from `source`.
+  Fetches and processes an image from `source`, returning the result synchronously.
+  The pipeline runs in a supervised task.
 
   Supported options:
 
@@ -19,11 +47,17 @@ defmodule PhoenixImage.Optimizer do
 
   - `{:ok, binary, mime_type, metadata}` on success
   - `{:error, reason}` on fetch/processing failures
+  - `{:error, :busy}` when the waiting queue is full
+  - `{:error, :queue_timeout}` when the admission deadline expires before a permit is granted
+  - `{:error, :unavailable}` when the controller is unavailable or the job is
+    interrupted by a shutdown
   """
   def process(source, options \\ []) do
-    with {:ok, binary} <- fetch_image(source) do
-      do_process(binary, options)
-    end
+    PhoenixImage.Admission.run(fn ->
+      with {:ok, binary} <- fetch_image(source) do
+        do_process(binary, options)
+      end
+    end)
   end
 
   defp fetch_image(source) do
