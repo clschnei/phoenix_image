@@ -2,6 +2,7 @@
 # Setup:
 #   Export SORTIE_GITLAB_TOKEN with GitLab's api scope.
 #   Ensure git can clone and push using your configured credentials.
+#   Ensure glab is installed and authenticated for merge request creation.
 #   Create the agent-ready and in-progress labels in GitLab.
 #   sortie validate ./WORKFLOW.md
 #   sortie --dry-run ./WORKFLOW.md
@@ -126,18 +127,30 @@ After implementation and verification succeed:
 2. Commit the changes with a descriptive commit message.
 3. Push `sortie/{{ .issue.identifier }}` to origin with `git push -u origin HEAD`.
    Preserve existing remote work; do not force-push.
-4. Report the commit, branch, verification results, and any remaining limitations.
-   Do not report successful delivery unless the push succeeded.
+   If HTTPS Git credentials are unavailable, use glab's authenticated helper:
+   `git -c credential.helper= -c 'credential.helper=!glab auth git-credential' push -u origin HEAD`.
+4. Use `glab` to find an existing open merge request for this source branch in
+   `clschnei/phoenix_image`. Reuse it on retries and continuations.
+   If none exists, create one targeting `main` with `glab mr create`, supplying
+   `--repo clschnei/phoenix_image`, `--source-branch`, `--target-branch main`,
+   an explicit `--title` and `--description`, and `--yes`.
+   Include a summary of changes, verification results, remaining limitations,
+   and `Closes #{{ .issue.identifier }}` in the description.
+   Leave the merge request open for human review; do not merge or enable auto-merge.
+5. Report the commit, branch, merge request URL, verification results, and any
+   remaining limitations. Do not report successful delivery unless the push
+   succeeded and an open merge request exists. Report authentication or creation
+   failures as blockers.
 
-The operator opens the merge request from the pushed branch. Sortie manages
-issue-state transitions; leave those to the orchestrator.
+Sortie manages issue-state transitions; leave those to the orchestrator.
 
 {{ if .run.is_continuation }}
 ## Continuation
 
 This is turn {{ .run.turn_number }} of {{ .run.max_turns }}.
 Continue from the existing workspace and conversation. If the work is already
-verified and pushed, report that result without creating redundant changes.
+verified and pushed, ensure its merge request exists and report that result
+without creating redundant changes or duplicate merge requests.
 {{ end }}
 {{ if .attempt }}
 ## Retry
