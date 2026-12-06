@@ -7,6 +7,11 @@
 #   sortie validate ./WORKFLOW.md
 #   sortie --dry-run ./WORKFLOW.md
 #   sortie ./WORKFLOW.md
+# Feedback:
+#   Issue comments reach the next agent turn/run, not a turn already in progress.
+#   To restart work waiting in review, replace review with agent-ready.
+#   MR feedback requires a "Request changes" review; comment-only reviews do not trigger work.
+#   Review reactions require .sortie/scm.json in the issue workspace (see Delivery).
 tracker:
   kind: gitlab
   api_key: $SORTIE_GITLAB_TOKEN
@@ -25,7 +30,20 @@ polling:
 
 notifications:
   - kind: tracker_comment
-    events: [budget.held]
+    events: [budget.held, escalation.review_comments]
+
+comment_feed:
+  enabled: true
+  authors: members
+
+reactions:
+  review_comments:
+    provider: gitlab
+    poll_interval_ms: 30000
+    debounce_ms: 60000
+    max_continuation_turns: 3
+    escalation: label
+    escalation_label: needs-human
 
 workspace:
   root: ./.sortie/workspaces
@@ -105,6 +123,25 @@ Issue: {{ .issue.url }}
   or the mock image server rather than external image URLs.
 - Make reasonable decisions from existing conventions. If blocked, report the
   concrete blocker rather than claiming completion.
+- Apply new issue comments and review feedback to the existing branch and merge
+  request. Previously passing checks do not establish that revised requirements
+  are complete.
+
+{{ if .review_comments }}
+## Review feedback
+
+Address each comment below, preserving completed work:
+
+{{ range .review_comments }}
+### {{ .reviewer }}{{ if .file }} on {{ .file }}{{ if .start_line }} (line {{ .start_line }}{{ if .end_line }}-{{ .end_line }}{{ end }}){{ end }}{{ end }}
+
+{{ .body }}
+{{ end }}
+
+Verify the revisions, push to the existing merge request branch, and update the
+merge request description with the delivered behavior and current verification
+results. Report how each comment was addressed and any unresolved blockers.
+{{ end }}
 
 ## Verification
 
@@ -136,11 +173,34 @@ After implementation and verification succeed:
    an explicit `--title` and `--description`, and `--yes`.
    Include a summary of changes, verification results, remaining limitations,
    and `Closes #{{ .issue.identifier }}` in the description.
+   When reusing a merge request, update its description with `glab mr update`
+   to reflect the current implementation and completed verification. Preserve
+   relevant human-authored context and replace obsolete behavior/test claims.
    Leave the merge request open for human review; do not merge or enable auto-merge.
-5. Report the commit, branch, merge request URL, verification results, and any
+5. After a successful push and confirmed open merge request, write
+   `.sortie/scm.json` in this workspace so Sortie can route review feedback:
+
+   ```json
+   {
+     "branch": "sortie/{{ .issue.identifier }}",
+     "sha": "<full pushed commit SHA>",
+     "pushed_at": "<UTC timestamp of the successful push in RFC3339 format>",
+     "pr_number": 123,
+     "owner": "clschnei",
+     "repo": "phoenix_image"
+   }
+   ```
+
+   Replace placeholders with real values. `pr_number` must be the numeric GitLab
+   merge request IID, not the issue number or global MR ID. Create `.sortie/` if
+   needed, write valid JSON atomically, and keep this runtime file out of commits.
+   Refresh the SHA and timestamp after every successful revision push. If no new
+   push was needed, preserve existing accurate push metadata; recover missing
+   metadata from GitLab rather than inventing a push time.
+6. Report the commit, branch, merge request URL, verification results, and any
    remaining limitations. Do not report successful delivery unless the push
-   succeeded and an open merge request exists. Report authentication or creation
-   failures as blockers.
+   succeeded, an open merge request exists, and its SCM metadata is written.
+   Report authentication, creation, or metadata failures as blockers.
 
 Sortie manages issue-state transitions; leave those to the orchestrator.
 
@@ -148,9 +208,11 @@ Sortie manages issue-state transitions; leave those to the orchestrator.
 ## Continuation
 
 This is turn {{ .run.turn_number }} of {{ .run.max_turns }}.
-Continue from the existing workspace and conversation. If the work is already
-verified and pushed, ensure its merge request exists and report that result
-without creating redundant changes or duplicate merge requests.
+Continue from the existing workspace and conversation. First check for new issue
+comments and review feedback in this prompt. If all current requirements and
+feedback are already addressed, ensure the merge request description and SCM
+metadata are current, then report the result without creating redundant changes
+or duplicate merge requests.
 {{ end }}
 {{ if .attempt }}
 ## Retry
