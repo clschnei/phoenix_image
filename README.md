@@ -227,16 +227,23 @@ Docs are published automatically to GitLab Pages from the default branch.
 
 ## Releasing
 
-Use the custom task to run preflight checks, tag, push, and publish:
+GitLab CI checks the Hex package and docs with `mix hex.publish --dry-run --yes`
+on branches, merge requests, and tags. It publishes both to Hex after all checks
+pass on a protected `vMAJOR.MINOR.PATCH` tag that matches `mix.exs`.
+
+One-time GitLab setup:
+
+1. Protect `v*` tags and restrict tag creation to release maintainers.
+2. Add `HEX_API_KEY` as a masked, hidden, protected CI/CD variable, ideally
+   scoped to the `hex` environment. Give the key only `api:read` and
+   `publish:phx_image` permissions and set an expiration.
+
+After merging the version bump, run the release task from the up-to-date default
+branch to run local checks and create and push the release tag:
 
 ```bash
-mix release.publish --yes
+mix release.publish --no-publish
 ```
 
-Useful flags:
-
-- `--no-publish`: run checks and create/push tag without publishing to Hex.
-- `--no-tag`: publish without creating a tag.
-- `--no-push`: avoid pushing `HEAD` and tag.
-- `--skip-precommit`: skip `mix precommit`.
-- `--remote origin`: choose push remote.
+If [staged publishing](https://hex.pm/docs/publish#staged-publishing) is enabled,
+approve the staged release in Hex after the publish job succeeds.
