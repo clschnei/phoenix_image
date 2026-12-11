@@ -1,10 +1,12 @@
 defmodule PhoenixImage.MixProject do
   use Mix.Project
 
+  @version "0.2.0"
+
   def project do
     [
       app: :phx_image,
-      version: "0.1.1",
+      version: @version,
       description: "On-demand image optimization Plug and component for Phoenix.",
       elixir: "~> 1.15",
       start_permanent: Mix.env() == :prod,
@@ -67,7 +69,7 @@ defmodule PhoenixImage.MixProject do
     [
       main: "readme",
       extras: ["README.md", "LICENSE"],
-      source_ref: "v0.1.1",
+      source_ref: "v#{@version}",
       source_url: "https://gitlab.com/clschnei/phoenix_image"
     ]
   end

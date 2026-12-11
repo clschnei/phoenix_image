@@ -20,7 +20,7 @@ The package can be installed by adding `phx_image` to your list of dependencies 
 ```elixir
 def deps do
   [
-    {:phx_image, "~> 0.1.0"}
+    {:phx_image, "~> 0.2.0"}
   ]
 end
 ```
@@ -31,7 +31,7 @@ you use the component:
 ```elixir
 def deps do
   [
-    {:phx_image, "~> 0.1.0"},
+    {:phx_image, "~> 0.2.0"},
     {:phoenix_live_view, "~> 1.0"}
   ]
 end
