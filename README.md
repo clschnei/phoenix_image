@@ -20,7 +20,7 @@ The package can be installed by adding `phx_image` to your list of dependencies 
 ```elixir
 def deps do
   [
-    {:phx_image, "~> 0.2.0"}
+    {:phx_image, "~> 0.3.0"}
   ]
 end
 ```
@@ -31,7 +31,7 @@ you use the component:
 ```elixir
 def deps do
   [
-    {:phx_image, "~> 0.2.0"},
+    {:phx_image, "~> 0.3.0"},
     {:phoenix_live_view, "~> 1.0"}
   ]
 end
@@ -106,7 +106,8 @@ config :phx_image, :image_component,
 
 - `:cache_control` (default: `public, max-age=31536000, immutable`)
 - `:allowed_hosts` (default: `[]`): extra hosts allowed for absolute `src`
-  URLs in addition to the request host.
+  URLs in addition to the request host. Set to `:any` to allow any HTTP(S)
+  source host.
 
 ### Query Parameters
 
@@ -118,6 +119,8 @@ config :phx_image, :image_component,
 - `q` (optional): quality from `1` to `100`.
 - `f` (optional): output format `webp|avif|jpg|png`. Default: `webp`.
 - `upscale` (optional): `true|false`. Default: `false`.
+
+Blank `w`, `h`, and `q` values are treated as omitted.
 
 ### Resize Behavior
 
