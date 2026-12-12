@@ -7,7 +7,7 @@ defmodule PhoenixImage.Plug do
   - `:cache_control` - response cache header
     (default: `"public, max-age=31536000, immutable"`).
   - `:allowed_hosts` - list of additional hosts allowed for absolute `src`
-    values. Same-host requests are always allowed.
+    values, or `:any` to allow any host. Same-host requests are always allowed.
 
   ## Query Params
 
@@ -172,15 +172,10 @@ defmodule PhoenixImage.Plug do
     do: {:error, {:bad_request, "src must include a host"}}
 
   defp validate_allowed_host(%URI{host: host} = uri, conn, opts) do
-    allowed_hosts =
-      opts
-      |> Keyword.get(:allowed_hosts, [])
-      |> Enum.map(&to_string/1)
+    allowed_hosts = Keyword.get(opts, :allowed_hosts, [])
 
-    same_host? = host == conn.host
-    listed_host? = host in allowed_hosts
-
-    if same_host? or listed_host? do
+    if allowed_hosts == :any or host == conn.host or
+         Enum.any?(allowed_hosts, &(to_string(&1) == host)) do
       {:ok, URI.to_string(uri)}
     else
       {:error, {:forbidden, "src host not allowed"}}
