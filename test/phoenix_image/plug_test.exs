@@ -129,6 +129,20 @@ defmodule PhoenixImage.PlugTest do
       assert media_type(conn) == "image/webp"
     end
 
+    test "treats blank width, height, and quality as omitted" do
+      params = %{"src" => "http://localhost:4001/image.png", "f" => "webp"}
+      omitted = PhoenixImage.Plug.call(local_conn(params), [])
+
+      blank =
+        PhoenixImage.Plug.call(
+          local_conn(Map.merge(params, %{"w" => "", "h" => "", "q" => ""})),
+          []
+        )
+
+      assert blank.status == 200
+      assert blank.resp_body == omitted.resp_body
+    end
+
     test "does not upscale by default and marks header when skipped" do
       conn = local_conn(%{"src" => "http://localhost:4001/image.png", "w" => "400"})
       conn = PhoenixImage.Plug.call(conn, [])
@@ -197,7 +211,7 @@ defmodule PhoenixImage.PlugTest do
       conn = PhoenixImage.Plug.call(conn, [])
 
       assert conn.status == 400
-      assert conn.resp_body =~ "Invalid parameters:"
+      assert conn.resp_body =~ "Width (w) must be a whole number from 1 to 8192 pixels"
     end
 
     test "returns 400 for width over max" do
@@ -205,7 +219,7 @@ defmodule PhoenixImage.PlugTest do
       conn = PhoenixImage.Plug.call(conn, [])
 
       assert conn.status == 400
-      assert conn.resp_body =~ "Invalid parameters:"
+      assert conn.resp_body =~ "Width (w) must be a whole number from 1 to 8192 pixels"
     end
 
     test "returns 400 for quality out of range" do
@@ -213,7 +227,7 @@ defmodule PhoenixImage.PlugTest do
       conn = PhoenixImage.Plug.call(conn, [])
 
       assert conn.status == 400
-      assert conn.resp_body =~ "Invalid parameters:"
+      assert conn.resp_body =~ "Quality (q) must be a whole number from 1 to 100"
     end
 
     test "returns 400 for unknown format" do
