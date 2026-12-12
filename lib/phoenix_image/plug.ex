@@ -7,7 +7,7 @@ defmodule PhoenixImage.Plug do
   - `:cache_control` - response cache header
     (default: `"public, max-age=31536000, immutable"`).
   - `:allowed_hosts` - list of additional hosts allowed for absolute `src`
-    values. Same-host requests are always allowed.
+    values, or `:any` to allow any host. Same-host requests are always allowed.
 
   ## Query Params
 
@@ -82,8 +82,8 @@ defmodule PhoenixImage.Plug do
   defp unavailable_message(:unavailable), do: "Image optimization unavailable"
 
   defp validate_params(conn, %{"src" => source} = params, opts) do
-    with {:ok, width} <- parse_dimension("w", params["w"]),
-         {:ok, height} <- parse_dimension("h", params["h"]),
+    with {:ok, width} <- parse_dimension("Width (w)", params["w"]),
+         {:ok, height} <- parse_dimension("Height (h)", params["h"]),
          {:ok, quality} <- parse_quality(params["q"]),
          {:ok, format} <- parse_format(params["f"]),
          {:ok, upscale} <- parse_upscale(params["upscale"]),
@@ -104,31 +104,25 @@ defmodule PhoenixImage.Plug do
   defp validate_params(_conn, _params, _opts),
     do: {:error, {:bad_request, "Missing 'src' parameter"}}
 
-  defp parse_dimension(_param, nil), do: {:ok, nil}
+  defp parse_dimension(_param, value) when value in [nil, ""], do: {:ok, nil}
 
-  defp parse_dimension(param, value) do
-    with {:ok, int} <- parse_positive_int(value),
-         :ok <- validate_max_dimension(param, int) do
-      {:ok, int}
-    end
+  defp parse_dimension(field, value) do
+    parse_integer_in_range(
+      value,
+      1..@max_dimension,
+      "#{field} must be a whole number from 1 to #{@max_dimension} pixels, or left blank."
+    )
   end
 
-  defp validate_max_dimension(_param, int) when int <= @max_dimension, do: :ok
-
-  defp validate_max_dimension(param, _int),
-    do: {:error, {:bad_request, "#{param} must be <= #{@max_dimension}"}}
-
-  defp parse_quality(nil), do: {:ok, nil}
+  defp parse_quality(value) when value in [nil, ""], do: {:ok, nil}
 
   defp parse_quality(value) do
-    with {:ok, int} <- parse_positive_int(value),
-         :ok <- validate_quality(int) do
-      {:ok, int}
-    end
+    parse_integer_in_range(
+      value,
+      1..100,
+      "Quality (q) must be a whole number from 1 to 100, or left blank."
+    )
   end
-
-  defp validate_quality(int) when int in 1..100, do: :ok
-  defp validate_quality(_int), do: {:error, {:bad_request, "q must be in range 1..100"}}
 
   defp parse_format(nil), do: {:ok, nil}
 
@@ -144,14 +138,15 @@ defmodule PhoenixImage.Plug do
   defp parse_upscale("false"), do: {:ok, false}
   defp parse_upscale(_), do: {:error, {:bad_request, "upscale must be true or false"}}
 
-  defp parse_positive_int(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {int, ""} when int > 0 -> {:ok, int}
-      _ -> {:error, {:bad_request, "must be a positive integer"}}
+  defp parse_integer_in_range(value, range, message) do
+    with true <- is_binary(value),
+         {int, ""} <- Integer.parse(value),
+         true <- int in range do
+      {:ok, int}
+    else
+      _ -> {:error, {:bad_request, message}}
     end
   end
-
-  defp parse_positive_int(_value), do: {:error, {:bad_request, "must be a positive integer"}}
 
   defp normalize_source(source, conn, opts) when is_binary(source) do
     uri = URI.parse(source)
@@ -177,15 +172,10 @@ defmodule PhoenixImage.Plug do
     do: {:error, {:bad_request, "src must include a host"}}
 
   defp validate_allowed_host(%URI{host: host} = uri, conn, opts) do
-    allowed_hosts =
-      opts
-      |> Keyword.get(:allowed_hosts, [])
-      |> Enum.map(&to_string/1)
+    allowed_hosts = Keyword.get(opts, :allowed_hosts, [])
 
-    same_host? = host == conn.host
-    listed_host? = host in allowed_hosts
-
-    if same_host? or listed_host? do
+    if allowed_hosts == :any or host == conn.host or
+         Enum.any?(allowed_hosts, &(to_string(&1) == host)) do
       {:ok, URI.to_string(uri)}
     else
       {:error, {:forbidden, "src host not allowed"}}
