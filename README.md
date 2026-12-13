@@ -250,7 +250,9 @@ saturation. Neither mode changes global libvips thread settings.
    applies to requested dimensions, the inferred aspect-ratio box (rounded
    up before upscale clamping), and the actual result before encoding.
    With no resize, the source must fit the output cap too. Plug's 8192px
-   parameter ceiling still applies.
+   parameter ceiling still applies. Direct `Optimizer.process/2` calls must
+   supply positive integer dimensions or omit them; invalid types and
+   non-positive dimensions return `{:error, {:bad_request, message}}`.
 4. The worker keeps the binary in memory, releasing the fetch slot and
    reducing its input reservation to actual bytes through processing. No
    temporary files are used. The byte counter covers payloads, not socket
@@ -284,7 +286,8 @@ after worker exit. Controller restart drains the old workers before reopening.
 Processing starts at one. Linux sampling runs once per second using unified
 cgroup v2 at `/sys/fs/cgroup` and `/proc/self/cgroup`. CPU capacity is the
 minimum of `cpuset.cpus.effective` count, process `Cpus_allowed_list` count
-and visible `cpu.max` quota/period. The worker ceiling is that capacity
+and visible `cpu.max` quota/period. Ancestor checks include the mount root
+when its limit files exist, including a container namespace root. The worker ceiling is that capacity
 rounded up, capped by `processing.max_concurrent`. CPU load uses the change
 in `cpu.stat` `usage_usec` divided by elapsed time and capacity.
 
@@ -300,10 +303,13 @@ and is reported for monitoring, not subtracted again.
   Running jobs finish and queued deadlines continue.
 - Below 15% free or at least 95% CPU for two successive samples, reduce the
   target by one, down to one outside a pause. A lower CPU ceiling applies
-  immediately. No tuning decision cancels active jobs.
+  immediately (`:cpu_ceiling`) and restarts the increase cooldown. No tuning
+  decision cancels active jobs.
 - At least 25% free and under 75% CPU for three successive samples with
-  queued demand and a successful completion during that window permits
-  one more job. Wait five samples after a change before increasing again.
+  queued demand and a successful completion in the last three samples permits
+  one more job. A pressure sample breaks this window. Wait five fresh samples
+  after a change before increasing again. A pending read does not consume
+  completions or count as a new sample.
   Recovery from zero uses the same headroom and cooldown without requiring
   demand or completions.
 - Missing, failed or stale (>3 seconds) measurements, cgroup v1, unsupported
@@ -325,9 +331,20 @@ Attach handlers to `[:phoenix_image, event]` in either opt-in mode:
 
 Canary with small limits, compare RSS and container usage against reservations,
 then monitor waits, processing time, rejects and fallback reasons before
-raising ceilings. Run `mix test test/resource_workload.exs` separately in a
-Linux cgroup v2 container to exercise mixed inputs and print samples. Repeat
-under your deployment quotas and with representative images before tuning;
+raising ceilings. Run the workload separately:
+
+```sh
+mix test --only resource_workload test/resource_workload_test.exs
+```
+
+CI runs it on a 2-vCPU, 8 GiB Linux runner with a 32 MiB retained-input
+limit and 130 MiB processing budget. The test checks all three input formats,
+queue demand and reservation bounds. It prints resource samples and peak
+reservations. On unsupported platforms it exercises the one-job fallback.
+To check detection in a smaller cgroup v2 container, run the same command
+with `EXPECTED_CPU_CAPACITY=1 MAX_HEADROOM_MIB=1024` inside a container
+limited to one CPU and 1 GiB. These variables assert limits, not set them.
+Repeat with representative images under your deployment quotas before tuning;
 compressed size alone does not predict processing or output size.
 
 ## Requirements

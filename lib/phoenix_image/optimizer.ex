@@ -64,7 +64,7 @@ defmodule PhoenixImage.Optimizer do
 
       controller ->
         PhoenixImage.Protected.run(controller, fn limits, reserve ->
-          with :ok <- check_output(options[:width] || 1, options[:height] || 1, limits),
+          with :ok <- validate_dimensions(options, limits),
                {:ok, binary, {w, h} = size} <- PhoenixImage.Download.fetch(source, limits),
                {ow, oh} <- output_size(w, h, options),
                :ok <- check_output(ow, oh, limits),
@@ -72,6 +72,16 @@ defmodule PhoenixImage.Optimizer do
             do_process(binary, options, {size, limits})
           end
         end)
+    end
+  end
+
+  defp validate_dimensions(options, limits) do
+    if Enum.all?([options[:width], options[:height]], fn value ->
+         is_nil(value) or (is_integer(value) and value > 0)
+       end) do
+      check_output(options[:width] || 1, options[:height] || 1, limits)
+    else
+      {:error, {:bad_request, "Dimensions must be positive integers"}}
     end
   end
 

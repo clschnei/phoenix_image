@@ -71,8 +71,33 @@ defmodule PhoenixImage.ProtectionTest do
       "/sys/fs/cgroup/parent/memory.current" => "800000"
     }
 
+    read = fn path ->
+      Map.get_lazy(files, path, fn ->
+        raise File.Error, reason: :enoent, action: "read", path: path
+      end)
+    end
+
     assert {:ok, %{capacity: 1.5, headroom: 200_000, free_ratio: 0.2, rss: 125_952}} =
-             Resources.read(&Map.fetch!(files, &1))
+             Resources.read(read)
+
+    constrained =
+      Map.merge(files, %{
+        "/sys/fs/cgroup/cpu.max" => "50000 100000",
+        "/sys/fs/cgroup/memory.max" => "500000",
+        "/sys/fs/cgroup/memory.current" => "450000"
+      })
+
+    assert {:ok, %{capacity: 0.5, headroom: 50_000, free_ratio: 0.1}} =
+             Resources.read(&Map.fetch!(constrained, &1))
+
+    assert {:error, :unavailable} =
+             Resources.read(fn
+               "/sys/fs/cgroup/cpu.max" = path ->
+                 raise File.Error, reason: :eacces, action: "read", path: path
+
+               path ->
+                 read.(path)
+             end)
 
     assert {:error, :unsupported_cgroup} = Resources.read(fn _ -> "1:cpu:/" end)
 
@@ -80,6 +105,38 @@ defmodule PhoenixImage.ProtectionTest do
              Resources.read(fn path ->
                raise File.Error, reason: :enoent, action: "read", path: path
              end)
+  end
+
+  test "CPU pressure breaks the healthy completion window and quota cuts restart cooldown", %{
+    config: config
+  } do
+    step = fn p, t, capacity, usage, completed ->
+      sample = %{
+        at: t * 1000,
+        capacity: capacity,
+        usage_us: usage,
+        headroom: 500_000_000,
+        free_ratio: 0.5
+      }
+
+      Policy.step(p, {:ok, sample}, sample.at, true, completed, config.processing)
+    end
+
+    p = step.(Policy.new(config), 1, 2, 0, 1)
+    p = step.(p, 2, 2, 2_000_000, 0)
+    assert p.reason == :pressure
+    p = Enum.reduce(3..5, p, fn t, p -> step.(p, t, 2, 2_000_000, 0) end)
+    assert p.target == 1
+    p = step.(p, 6, 2, 2_000_000, 1)
+    assert p.target == 2
+    pressure = step.(p, 7, 2, 4_000_000, 0)
+    assert pressure.target == 2
+    assert step.(pressure, 8, 2, 6_000_000, 0).target == 1
+    p = step.(p, 7, 0.5, 2_000_000, 0)
+    assert %{target: 1, reason: :cpu_ceiling, cooldown: 5} = p
+    p = Enum.reduce(8..11, p, fn t, p -> step.(p, t, 2, 2_000_000, 1) end)
+    assert p.target == 1
+    assert step.(p, 12, 2, 2_000_000, 1).target == 2
   end
 
   test "demand, sustained pressure, critical pause, cooldown and fallback", %{config: config} do

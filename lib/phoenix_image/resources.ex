@@ -49,14 +49,15 @@ defmodule PhoenixImage.Resources do
   # In a cgroup namespace the mount root itself can be a limited leaf.
   defp ancestors(dir, file, {cpu, bytes, ratio}) do
     cpu =
-      case String.split(file.(dir <> "/cpu.max")) do
+      case String.split(limit(file, dir, "cpu.max")) do
+        ["max"] -> cpu
         ["max", _] -> cpu
         [quota, period] -> min(cpu, String.to_integer(quota) / String.to_integer(period))
         _ -> raise ArgumentError
       end
 
     values =
-      case String.trim(file.(dir <> "/memory.max")) do
+      case String.trim(limit(file, dir, "memory.max")) do
         "max" ->
           {cpu, bytes, ratio}
 
@@ -69,9 +70,17 @@ defmodule PhoenixImage.Resources do
           {cpu, min(bytes, free), min(ratio, free / max_bytes)}
       end
 
-    if dir == @root or Path.dirname(dir) == @root,
+    if dir == @root,
       do: values,
       else: ancestors(Path.dirname(dir), file, values)
+  end
+
+  # The real hierarchy root has no limit files. A namespace root may have both.
+  defp limit(file, dir, name) do
+    file.(Path.join(dir, name))
+  rescue
+    e in File.Error ->
+      if dir == @root and e.reason == :enoent, do: "max", else: reraise(e, __STACKTRACE__)
   end
 
   defp field(data, key), do: String.to_integer(field_text(data, key))

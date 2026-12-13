@@ -12,7 +12,7 @@ defmodule PhoenixImage.Policy do
       healthy: 0,
       pressure: 0,
       cooldown: 0,
-      completed: 0
+      since_completion: 3
     }
   end
 
@@ -41,7 +41,6 @@ defmodule PhoenixImage.Policy do
         p = %{
           p
           | last: s,
-            target: min(p.target, ceiling),
             budget: budget,
             cooldown: max(0, p.cooldown - 1)
         }
@@ -50,11 +49,14 @@ defmodule PhoenixImage.Policy do
           s.free_ratio < 0.05 or s.headroom < 33_554_432 ->
             change(p, 0, :critical)
 
+          p.target > ceiling ->
+            change(p, ceiling, :cpu_ceiling)
+
           s.free_ratio < 0.15 or load >= 0.95 ->
             if p.pressure >= 1 and p.target > 1 do
               change(p, p.target - 1, :pressure)
             else
-              %{p | pressure: p.pressure + 1, healthy: 0, reason: :pressure}
+              %{p | pressure: p.pressure + 1, healthy: 0, since_completion: 3, reason: :pressure}
             end
 
           s.free_ratio >= 0.25 and load < 0.75 and (demand or p.target == 0) ->
@@ -62,17 +64,17 @@ defmodule PhoenixImage.Policy do
               p
               | pressure: 0,
                 healthy: p.healthy + 1,
-                completed: p.completed + completed,
+                since_completion: if(completed > 0, do: 0, else: p.since_completion + 1),
                 reason: :headroom
             }
 
             if p.healthy >= 3 and p.cooldown == 0 and p.target < ceiling and
-                 (p.completed > 0 or p.target == 0),
+                 (p.since_completion < 3 or p.target == 0),
                do: change(p, p.target + 1, :increase),
                else: p
 
           true ->
-            %{p | healthy: 0, pressure: 0, completed: 0, reason: :hold}
+            %{p | healthy: 0, pressure: 0, since_completion: 3, reason: :hold}
         end
     end
   end
@@ -82,5 +84,13 @@ defmodule PhoenixImage.Policy do
   end
 
   defp change(p, target, reason),
-    do: %{p | target: target, reason: reason, healthy: 0, pressure: 0, completed: 0, cooldown: 5}
+    do: %{
+      p
+      | target: target,
+        reason: reason,
+        healthy: 0,
+        pressure: 0,
+        since_completion: 3,
+        cooldown: 5
+    }
 end

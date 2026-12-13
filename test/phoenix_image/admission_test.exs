@@ -152,7 +152,120 @@ defmodule PhoenixImage.AdmissionTest do
     assert :sys.get_state(PhoenixImage.Protected).jobs == %{}
   end
 
-  @tag settings: [mode: :adaptive]
+  @tag settings: [mode: :protected]
+  test "invalid dimensions and reservations cannot reduce outstanding budgets", %{url: url} do
+    for dimension <- [-10_000, 0, 2.5, false, "2"] do
+      assert {:error, {:bad_request, _}} = Optimizer.process(url, width: dimension, height: 1000)
+      assert {:error, {:bad_request, _}} = Optimizer.process(url, height: dimension)
+    end
+
+    refute_received {:upstream, _, _}
+
+    for estimate <- [-1, 0, 1.5] do
+      assert {:error, :memory_limit} = Task.await(hold_processing(estimate))
+    end
+
+    for bytes <- [-1, 0, 10_485_761] do
+      assert {:error, :source_limit} =
+               PhoenixImage.Protected.run(PhoenixImage.Protected, fn _, reserve ->
+                 reserve.(bytes, 100)
+               end)
+    end
+
+    assert :sys.get_state(PhoenixImage.Protected).jobs == %{}
+  end
+
+  @tag settings: [mode: :protected, processing: [memory_budget: 100]]
+  test "a smaller reservation cannot jump the FIFO head" do
+    observe_state()
+    first = hold_processing(70)
+    assert_receive {:processing, one}, @timeout
+    second = hold_processing(90)
+    assert_receive %{processing_waiting: 1}, @timeout
+    third = hold_processing(20)
+    assert_receive %{processing_waiting: 2}, @timeout
+    send(one, :finish)
+    assert :done = Task.await(first)
+    assert_receive %{reserved_bytes: 90, processing_waiting: 1}, @timeout
+    assert_receive {:processing, two}, @timeout
+    send(two, :finish)
+    assert :done = Task.await(second)
+    assert_receive {:processing, three}, @timeout
+    send(three, :finish)
+    assert :done = Task.await(third)
+  end
+
+  @tag settings: [mode: :protected, fetch: [max_concurrent: 1, queue_timeout: 500]]
+  test "fetch waiters expire or exit without starting a download", %{url: url} do
+    observe_state()
+    first = Task.async(fn -> optimize(url <> "/hold/first") end)
+    assert_receive {:upstream, _, upstream}, @timeout
+    abandoned = Task.async(fn -> optimize(url <> "/abandoned") end)
+    assert_receive %{fetch_waiting: 1}, @timeout
+    next = Task.async(fn -> optimize(url <> "/expires") end)
+    assert_receive %{fetch_waiting: 2}, @timeout
+    Task.shutdown(abandoned, :brutal_kill)
+    assert_receive %{fetch_waiting: 1}, @timeout
+    assert {:error, :queue_timeout} = Task.await(next)
+    send(upstream, :respond)
+    assert {:ok, _, _, _} = Task.await(first)
+    refute_received {:upstream, _, _}
+  end
+
+  @tag settings: [mode: :protected, processing: [queue_timeout: 300]]
+  test "a critical pause expires queued work and resumes after healthy samples" do
+    observe_state()
+    inject_sample(0, 0.01)
+    assert_receive %{target: 0}, @timeout
+    assert {:error, :queue_timeout} = Task.await(hold_processing(10))
+    assert_receive %{target: 0, retained_bytes: 0, processing_waiting: 0}, @timeout
+    next = hold_processing(10)
+    assert_receive %{processing_waiting: 1, target: 0}, @timeout
+    for i <- 1..5, do: inject_sample(i, 0.5)
+    assert_receive {:processing, worker}, @timeout
+    send(worker, :finish)
+    assert :done = Task.await(next)
+    assert :sys.get_state(PhoenixImage.Protected).jobs == %{}
+  end
+
+  @tag settings: [mode: :protected]
+  test "a slow sample preserves successful completions until a fresh reading", %{url: url} do
+    inject_sample(0, 0.5)
+    assert {:ok, _, _, _} = optimize(url)
+    ref = make_ref()
+    :sys.replace_state(PhoenixImage.Protected, &%{&1 | sampler: %{ref: ref}})
+    send(PhoenixImage.Protected, :tick)
+    assert %{completions: 1} = :sys.get_state(PhoenixImage.Protected)
+
+    send(
+      PhoenixImage.Protected,
+      {ref,
+       {:ok,
+        %{
+          at: System.monotonic_time(:millisecond),
+          capacity: 2,
+          headroom: 500_000_000,
+          free_ratio: 0.5,
+          usage_us: 0
+        }}}
+    )
+
+    assert %{completions: 0} = :sys.get_state(PhoenixImage.Protected)
+  end
+
+  defp inject_sample(i, ratio) do
+    # Exercise the normal sample callback without consulting the test host.
+    ref = make_ref()
+    :sys.replace_state(PhoenixImage.Protected, &%{&1 | sampler: %{ref: ref}})
+    at = System.monotonic_time(:millisecond) - 100 + i
+
+    send(
+      PhoenixImage.Protected,
+      {ref, {:ok, %{at: at, capacity: 2, headroom: 500_000_000, free_ratio: ratio, usage_us: 0}}}
+    )
+  end
+
+  @tag settings: [mode: :protected, processing: [max_concurrent: 1]]
   test "controller failure drains protected workers and releases waiting callers" do
     observe_state()
     first = hold_processing(10)
@@ -396,7 +509,7 @@ defmodule PhoenixImage.AdmissionTest do
     source = held_source(url, image)
     task = Task.async(fn -> optimize(source) end)
     assert_receive {:executing, worker}, @timeout
-    monitor = Process.monitor(worker)
+    monitor = monitor_held_worker(worker)
     queued = Task.async(fn -> optimize(url <> "/queued") end)
     assert_waiting(controller, queued.pid)
 
@@ -434,7 +547,7 @@ defmodule PhoenixImage.AdmissionTest do
     source = held_source(url, image)
     task = Task.async(fn -> optimize(source) end)
     assert_receive {:executing, worker}, @timeout
-    monitor = Process.monitor(worker)
+    monitor = monitor_held_worker(worker)
 
     Process.exit(jobs, :kill)
     assert_receive {:system_input, ^parent, {:EXIT, ^jobs, :killed}}, @timeout
@@ -484,6 +597,15 @@ defmodule PhoenixImage.AdmissionTest do
              state
          end, nil}
       )
+  end
+
+  defp monitor_held_worker(worker) do
+    ref = Process.monitor(worker)
+    # Synchronize with the worker before a different process initiates shutdown.
+    # Otherwise the exit signal can overtake the monitor and yield :noproc.
+    assert {:monitored_by, monitors} = Process.info(worker, :monitored_by)
+    assert self() in monitors
+    ref
   end
 
   defp held_source(url, image) do

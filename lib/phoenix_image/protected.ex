@@ -51,12 +51,20 @@ defmodule PhoenixImage.Protected do
   def handle_call({:reserve, id, bytes, estimate, entered}, {pid, _} = reply, state) do
     case state.jobs[id] do
       %{task: %{pid: ^pid}, phase: :running, stage: :fetch, result: nil} = job ->
-        if entered >= job.deadline do
-          {:noreply, reject(state, id, :fetch_timeout)}
-        else
-          Process.cancel_timer(job.timer)
-          job = %{job | bytes: bytes, estimate: estimate} |> Map.put(:reply, reply)
-          {:noreply, enqueue(state, id, job, :processing, entered)}
+        cond do
+          entered >= job.deadline ->
+            {:noreply, reject(state, id, :fetch_timeout)}
+
+          not is_integer(bytes) or bytes < 1 or bytes > job.bytes ->
+            {:noreply, reject(state, id, :source_limit)}
+
+          not is_integer(estimate) or estimate < 1 ->
+            {:noreply, reject(state, id, :memory_limit)}
+
+          true ->
+            Process.cancel_timer(job.timer)
+            job = %{job | bytes: bytes, estimate: estimate} |> Map.put(:reply, reply)
+            {:noreply, enqueue(state, id, job, :processing, entered)}
         end
 
       _ ->
@@ -81,16 +89,10 @@ defmodule PhoenixImage.Protected do
 
     state = put_in(state.jobs[id], job)
     state = Map.update!(state, stage, &(&1 ++ [id]))
-    state = advance(state)
-
-    if id in state[stage] and length(state[stage]) > opts.max_queued do
-      reject(state, id, :busy) |> advance()
-    else
-      state
-    end
+    advance(state, {stage, id})
   end
 
-  defp advance(state) do
+  defp advance(state, incoming \\ nil) do
     state =
       Enum.reduce(state.fetch ++ state.processing, state, fn id, s ->
         job = s.jobs[id]
@@ -104,6 +106,19 @@ defmodule PhoenixImage.Protected do
       end)
 
     state = state |> dispatch(:processing) |> dispatch(:fetch)
+
+    state =
+      case incoming do
+        {stage, id} ->
+          if length(state[stage]) > state.config[stage].max_queued do
+            reject(state, id, :busy)
+          else
+            state
+          end
+
+        nil ->
+          state
+      end
 
     emit(
       :state,
@@ -184,7 +199,8 @@ defmodule PhoenixImage.Protected do
 
   defp start(%{stage: :fetch, fun: fun, callers: callers} = job, id, limits) do
     controller = self()
-    timer = Process.send_after(self(), {:expire, id, :download}, limits.fetch_timeout)
+    deadline = now() + limits.fetch_timeout
+    timer = Process.send_after(self(), {:expire, id, :download}, deadline, abs: true)
 
     task =
       Task.Supervisor.async_nolink(
@@ -192,14 +208,18 @@ defmodule PhoenixImage.Protected do
         fn ->
           Process.put(:"$callers", callers)
 
-          fun.(limits, fn bytes, estimate ->
-            GenServer.call(controller, {:reserve, id, bytes, estimate, now()}, :infinity)
-          end)
+          if now() >= deadline do
+            {:error, :fetch_timeout}
+          else
+            fun.(limits, fn bytes, estimate ->
+              GenServer.call(controller, {:reserve, id, bytes, estimate, now()}, :infinity)
+            end)
+          end
         end,
         shutdown: :brutal_kill
       )
 
-    %{job | task: task, timer: timer, fun: nil, deadline: now() + limits.fetch_timeout}
+    %{job | task: task, timer: timer, fun: nil, deadline: deadline}
   end
 
   defp start(job, _, _) do
@@ -221,11 +241,17 @@ defmodule PhoenixImage.Protected do
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, 1000)
 
-    if state.sampler do
-      {:noreply, adjust(state)}
-    else
-      task = Task.Supervisor.async_nolink(PhoenixImage.Jobs, &Resources.sample/0)
-      {:noreply, %{state | sampler: task}}
+    cond do
+      is_nil(state.sampler) ->
+        task = Task.Supervisor.async_nolink(PhoenixImage.Jobs, &Resources.sample/0)
+        {:noreply, %{state | sampler: task}}
+
+      state.policy.last && now() - state.policy.last.at > 3000 ->
+        {:noreply, adjust(state)}
+
+      true ->
+        # Do not consume completions or count a sample twice while the read is pending.
+        {:noreply, state}
     end
   end
 
