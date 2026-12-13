@@ -27,7 +27,7 @@ You can also request AVIF, JPEG or PNG, or use the Plug without LiveView.
 Add this dependency to `deps/0` in `mix.exs`, then run `mix deps.get`:
 
 ```elixir
-{:phx_image, "~> 0.3.0"}
+{:phx_image, "~> 0.4.0"}
 ```
 
 The package targets Elixir `~> 1.15` and Plug `~> 1.19`. For the HEEx component,

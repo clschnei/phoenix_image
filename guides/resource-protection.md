@@ -9,8 +9,8 @@ The same limits apply to `PhoenixImage.Plug` and `PhoenixImage.Optimizer`.
 | `:protected` | You need explicit input and processing limits | Source size, downloads, queues and estimated processing memory |
 | `:adaptive` | Your Linux container shares resources with other work | Protected limits plus dynamic processing concurrency and memory budget |
 
-**Version note:** `:protected`, `:adaptive` and their telemetry are unreleased
-changes since v0.3.0. On v0.3.0 use the static settings below.
+**Since v0.4.0:** `:protected` and `:adaptive` are opt-in modes with
+[telemetry](telemetry.md). Static concurrency remains the default.
 
 ## Static concurrency
 

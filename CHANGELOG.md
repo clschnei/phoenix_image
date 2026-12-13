@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## [0.4.0](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.4.0) — 2026-12-13
 
 - Added opt-in `:protected` and `:adaptive` modes with bounded downloads,
   input checks, separate queues, memory reservations and telemetry.
   Static concurrency remains the default.
+- Added guides for responsive images, remote sources, resource protection
+  and telemetry, plus public API typespecs and executable component examples.
 
 ## [0.3.0](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.3.0) — 2026-12-12
 

@@ -1,8 +1,7 @@
 # Telemetry
 
-The [protected and adaptive modes](resource-protection.md) emit events under
-`[:phoenix_image, event]`. These modes are unreleased since v0.3.0. Static
-mode doesn't emit these events.
+Since v0.4.0, the [protected and adaptive modes](resource-protection.md) emit
+events under `[:phoenix_image, event]`. Static mode doesn't emit these events.
 
 ## Record rejected jobs
 
