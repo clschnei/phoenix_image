@@ -1,7 +1,12 @@
 workflow:
+  auto_cancel:
+    on_new_commit: interruptible
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_TAG
+    # An open MR already runs the checks for this push.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
     - if: $CI_COMMIT_BRANCH
 
 stages:
@@ -10,6 +15,7 @@ stages:
 
 precommit:
   stage: test
+  interruptible: true
   image: elixir:1.19
   variables:
     MIX_ENV: test
@@ -31,6 +37,7 @@ precommit:
 
 latest_deps:
   stage: test
+  interruptible: true
   image: elixir:1.19
   variables:
     MIX_ENV: test
@@ -59,6 +66,7 @@ latest_deps:
 hex_dry_run:
   extends: .hex_release
   stage: test
+  interruptible: true
   script:
     - mix hex.publish --dry-run --yes
 
