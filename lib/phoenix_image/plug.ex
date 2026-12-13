@@ -1,37 +1,55 @@
 defmodule PhoenixImage.Plug do
   @moduledoc """
-  HTTP contract for on-demand image optimization.
+  Serves resized and re-encoded images over HTTP.
+
+  Mount outside an aliased Phoenix router scope:
+
+      get "/images/optimize", PhoenixImage.Plug, []
+
+  For example, `GET /images/optimize?src=/images/logo.png&w=320` returns
+  WebP up to 320 pixels wide. Root-relative sources are fetched over HTTP
+  using the request scheme, host and port. Encode URLs containing their own
+  query with `URI.encode_query/1`; see [remote images](guides/remote-images.md).
 
   ## Plug Options
 
   - `:cache_control` - response cache header
     (default: `"public, max-age=31536000, immutable"`).
   - `:allowed_hosts` - list of additional hosts allowed for absolute `src`
-    values, or `:any` to allow any host. Same-host requests are always allowed.
+    values (default `[]`). Same-host requests are always allowed. `:any`
+    permits arbitrary hosts and is unsuitable for public endpoints.
 
   ## Query Params
 
-  - `src` (required): absolute `http/https` URL or root-relative path.
-  - `w` (optional): positive integer width, max `8192`.
-  - `h` (optional): positive integer height, max `8192`.
-  - `q` (optional): quality in `1..100`.
-  - `f` (optional): `webp|avif|jpg|png`, defaults to `webp`.
-  - `upscale` (optional): `true|false`, defaults to `false`.
+  | Parameter | Default | Accepted values |
+  | --- | --- | --- |
+  | `src` | Required | Absolute HTTP(S) URL or root-relative path |
+  | `w` | Omitted | Width in pixels, 1–8192 |
+  | `h` | Omitted | Height in pixels, 1–8192 |
+  | `q` | `80` | Quality, 1–100 |
+  | `f` | `webp` | `webp`, `avif`, `jpg`, `png` |
+  | `upscale` | `false` | `true` or `false` |
+
+  Blank `w`, `h` and `q` count as omitted. Without dimensions the original
+  size is retained. One dimension scales proportionally; two fit the image
+  inside the box without cropping. For example, 1200×800 fits a 300×300
+  box at 300×200. Enlargement is disabled unless `upscale=true`, then capped
+  at twice the original size. Protected modes may impose smaller limits.
 
   ## Responses
 
-  - `200` with optimized binary body.
+  - `200` with optimized binary body, output `Content-Type` and `Cache-Control`.
     May include `x-phoenix-image-upscale: skipped` when enlargement was clamped.
   - `400` invalid parameters.
   - `403` disallowed source host.
   - `404` source not found upstream.
   - Protected modes: `413` limits exceeded, `415` unsupported input,
     `422` invalid metadata, `502` upstream failure, `504` fetch deadline.
-  - `500` upstream or processing error.
+  - `500` static upstream failure or processing error.
   - `503` optimization queue full, queue wait expired, or optimization unavailable.
     These responses halt the connection and include `Retry-After: 1` and
-    `Cache-Control: no-store`. See `PhoenixImage.Optimizer` for the per-node FIFO
-    queue and startup configuration.
+    `Cache-Control: no-store`. See [resource protection](guides/resource-protection.md)
+    for queue configuration and protected mode errors.
   """
   import Plug.Conn
 

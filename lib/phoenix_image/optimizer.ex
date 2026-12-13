@@ -1,13 +1,17 @@
 defmodule PhoenixImage.Optimizer do
   @moduledoc """
-  Internal image processing engine used by `PhoenixImage.Plug`.
+  Fetches a remote image and returns encoded bytes directly to Elixir callers.
+
+  Use `process/2` when you need the image in memory, for example to save
+  a thumbnail during an import. Supply a trusted absolute HTTP(S) URL.
+  The host checks and relative URL resolution in `PhoenixImage.Plug` do
+  not apply to direct calls.
 
   All calls share a per-BEAM-node admission controller. The `:phx_image`
   application starts it automatically, including without LiveView. If automatic
   application startup is disabled, start `:phx_image` before using the optimizer.
 
-  Static startup configuration and defaults (see README for `:protected` and
-  `:adaptive` modes, input errors and separate stage deadlines):
+  Static startup configuration and defaults:
 
       config :phx_image,
         max_concurrent_jobs: 2,
@@ -24,35 +28,77 @@ defmodule PhoenixImage.Optimizer do
   request timeout. The Plug returns HTTP 503 for a full queue, expired wait,
   or unavailable controller.
 
-  This limits concurrent pipelines, without limiting per-image memory use or
-  native libvips threads. If the controller crashes, waiting calls receive
-  `{:error, :unavailable}` and its supervisor shuts down the old job processes
-  before reopening admission. Already-running native image work may take time
-  to stop.
+  This limits concurrent pipelines, not per-image memory or libvips threads.
+  See [resource protection](guides/resource-protection.md) for shutdown
+  behavior, protected modes, input restrictions and separate stage deadlines.
   """
+
+  @typedoc "Output encoder. The installed libvips build must support the format."
+  @type format :: :webp | :avif | :jpg | :png
+
+  @type option ::
+          {:width, pos_integer()}
+          | {:height, pos_integer()}
+          | {:quality, 1..100}
+          | {:format, format()}
+          | {:upscale, boolean()}
+          | {:max_upscale_factor, number()}
+
+  @typedoc "Whether a requested dimension was reduced to respect the enlargement limit."
+  @type metadata :: %{upscale_skipped: boolean()}
+
+  @typedoc "Admission, download, validation or image processing failure."
+  @type error_reason ::
+          String.t()
+          | :busy
+          | :queue_timeout
+          | :unavailable
+          | {:bad_request, String.t()}
+          | :source_limit
+          | :output_limit
+          | :memory_limit
+          | :unsupported_input
+          | :invalid_metadata
+          | :not_found
+          | :fetch_failed
+          | :fetch_timeout
+
+  @type result :: {:ok, binary(), String.t(), metadata()} | {:error, error_reason()}
 
   @doc """
   Fetches and processes an image from `source`, returning the result synchronously.
-  The pipeline runs in a supervised task.
+  The pipeline runs in a supervised task. With no dimensions it converts the
+  format at the original size. One dimension preserves the aspect ratio;
+  two fit the image inside the box without cropping.
+
+      PhoenixImage.Optimizer.process("https://cdn.example.com/photo.jpg",
+        width: 800, format: :webp, quality: 85
+      )
 
   Supported options:
 
   - `:width` positive integer
   - `:height` positive integer
-  - `:quality` integer in `1..100`
-  - `:format` `:webp | :avif | :jpg | :png`
+  - `:quality` integer in `1..100`, default `80`
+  - `:format` `:webp | :avif | :jpg | :png`, default `:webp`
   - `:upscale` boolean, default `false`
-  - `:max_upscale_factor` float, default `2.0`
+  - `:max_upscale_factor` number above `1`, default `2.0`; applies with `:upscale`
 
   Returns:
 
-  - `{:ok, binary, mime_type, metadata}` on success
-  - `{:error, reason}` on fetch/processing failures
+  - `{:ok, binary, mime_type, metadata}` on success, e.g. MIME type
+    `"image/webp"` and `%{upscale_skipped: false}`
+  - `{:error, message}` for static fetch errors and image processing failures
   - `{:error, :busy}` when the waiting queue is full
   - `{:error, :queue_timeout}` when the admission deadline expires before a permit is granted
   - `{:error, :unavailable}` when the controller is unavailable or the job is
     interrupted by a shutdown
+
+  Protected modes also return specific `t:error_reason/0` values for download,
+  input and resource errors. See [troubleshooting](guides/resource-protection.md#troubleshooting).
   """
+  @spec process(String.t()) :: result()
+  @spec process(String.t(), [option()]) :: result()
   def process(source, options \\ []) do
     case Process.whereis(PhoenixImage.Protected) do
       nil ->

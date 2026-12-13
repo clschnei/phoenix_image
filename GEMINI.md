@@ -13,28 +13,32 @@
 ## Core Components
 - **`PhoenixImage.Optimizer`**: The engine responsible for fetching images from remote URLs and applying transformations (resizing, quality adjustment, format conversion) using the `image` library.
 - **`PhoenixImage.Plug`**: The HTTP interface that exposes the optimizer. It parses query parameters and serves the processed image with appropriate caching headers.
+- **`PhoenixImage.Component`**: Optional HEEx component that generates optimizer URLs and responsive `srcset` attributes.
+- **Admission**: Plug and direct calls share per-node limits. See `guides/resource-protection.md` for static, protected and adaptive modes.
 
 ## Building and Running
 - **Compile the project:** `mix compile`
 - **Run tests:** `mix test`
 - **Interactive shell:** `iex -S mix`
 - **Format code:** `mix format`
+- **Check documentation:** `mix docs --warnings-as-errors`
 
 ## Usage (HTTP Interface)
 The `PhoenixImage.Plug` expects the following query parameters:
-- `src`: Absolute URL of the source image (Required).
+- `src`: Root-relative path or allowed absolute HTTP(S) URL (required).
 - `w`: Target width in pixels (Optional).
 - `h`: Target height in pixels (Optional).
 - `q`: Output quality, 1-100 (Default: 80).
 - `f`: Output format: `webp`, `avif`, `jpg`, `png` (Default: `webp`).
+- `upscale`: `true` permits enlargement up to 2× (default: `false`).
 
 **Example URL:**
-`http://your-app.com/images/optimize?src=https://example.com/photo.jpg&w=800&f=webp`
+`/images/optimize?src=/images/photo.jpg&w=800&f=webp`
 
 ## Development Conventions
-- **Processing Logic:** Uses "smart crop" (thumbnail) when both width and height are provided. Maintains aspect ratio if only one dimension is given.
+- **Processing Logic:** Preserves aspect ratio and fits inside the requested box without cropping.
 - **Caching:** Automatically sets `Cache-Control: public, max-age=31536000, immutable` for successful responses.
-- **Error Handling:** Returns `404` if the source image is missing, `400` for invalid parameters, and `500` for processing failures.
+- **Error Handling:** See `PhoenixImage.Plug` for HTTP status codes and `PhoenixImage.Optimizer` for direct call errors.
 - **Testing:** Uses a mock image server (`Bandit` + `Plug.Router`) in tests to verify full-stack processing without hitting real external URLs.
 
 ## Project Structure

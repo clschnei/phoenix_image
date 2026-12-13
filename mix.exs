@@ -1,7 +1,7 @@
 defmodule PhoenixImage.MixProject do
   use Mix.Project
 
-  @version "0.3.0"
+  @version "0.4.0"
 
   def project do
     [
@@ -59,9 +59,13 @@ defmodule PhoenixImage.MixProject do
   defp package do
     [
       name: "phx_image",
+      files: ~w(lib guides mix.exs README.md CHANGELOG.md LICENSE .formatter.exs),
       licenses: ["Apache-2.0"],
       links: %{
-        "GitLab" => "https://gitlab.com/clschnei/phoenix_image"
+        "GitLab" => "https://gitlab.com/clschnei/phoenix_image",
+        "Documentation" => "https://hexdocs.pm/phx_image/",
+        "Changelog" => "https://gitlab.com/clschnei/phoenix_image/-/blob/main/CHANGELOG.md",
+        "Issues" => "https://gitlab.com/clschnei/phoenix_image/-/issues"
       },
       maintainers: ["clschnei"]
     ]
@@ -70,8 +74,21 @@ defmodule PhoenixImage.MixProject do
   defp docs do
     [
       main: "readme",
-      extras: ["README.md", "LICENSE"],
-      source_ref: "v#{@version}",
+      extras: [
+        "README.md",
+        "CHANGELOG.md",
+        "guides/responsive-images.md",
+        "guides/remote-images.md",
+        "guides/resource-protection.md",
+        "guides/telemetry.md",
+        "LICENSE"
+      ],
+      groups_for_extras: [
+        Overview: ~r/^(README|CHANGELOG)\.md$/,
+        Guides: ~r/^guides\//
+      ],
+      filter_modules: ~r/^Elixir\.PhoenixImage(\.|$)/,
+      source_ref: System.get_env("CI_COMMIT_SHA", "v#{@version}"),
       source_url: "https://gitlab.com/clschnei/phoenix_image"
     ]
   end

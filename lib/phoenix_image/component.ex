@@ -1,11 +1,17 @@
 if Code.ensure_loaded?(Phoenix.Component) do
   defmodule PhoenixImage.Component do
     @moduledoc """
-    Next.js-like image function component for Phoenix templates.
+    Renders responsive images in HEEx using URLs served by `PhoenixImage.Plug`.
 
-    Import this module and use:
+    Requires `:phoenix_live_view`. Import in your template module or shared
+    HTML helpers:
 
-        <.image src="/images/logo.png" alt="Logo" width={240} height={120} />
+        import PhoenixImage.Component, only: [image: 1]
+
+    Configure `:optimize_path`, `:device_sizes`, `:image_sizes` and
+    `:allowed_hosts` under `config :phx_image, :image_component`.
+    See [responsive images](guides/responsive-images.md) for defaults and
+    [remote images](guides/remote-images.md) for host configuration.
     """
     use Phoenix.Component
 
@@ -13,22 +19,82 @@ if Code.ensure_loaded?(Phoenix.Component) do
     @default_image_sizes [16, 32, 48, 64, 96, 128, 256, 384]
     @default_optimize_path "/images/optimize"
 
-    attr(:src, :string, required: true)
-    attr(:alt, :string, required: true)
-    attr(:width, :integer, default: nil)
-    attr(:height, :integer, default: nil)
-    attr(:fill, :boolean, default: false)
-    attr(:sizes, :string, default: nil)
-    attr(:quality, :integer, default: nil)
-    attr(:format, :string, default: "webp", values: ~w(webp avif jpg png))
-    attr(:loading, :string, default: "lazy", values: ~w(lazy eager))
-    attr(:preload, :boolean, default: false)
-    attr(:unoptimized, :boolean, default: false)
-    attr(:upscale, :boolean, default: false)
-    attr(:path, :string, default: nil)
-    attr(:allowed_hosts, :list, default: nil)
-    attr(:rest, :global)
+    @doc """
+    Renders an `<img>` with an optimized `src` and width-based `srcset`.
 
+    Supply both positive dimensions or use `fill` with neither. Without `sizes`
+    or `fill`, candidates come from `image_sizes` up to the requested width,
+    including that width. Otherwise the component uses `device_sizes`.
+
+    ```heex
+    <.image src="/images/logo.png" alt="Acme" width={240} height={120} />
+
+    <.image src="/images/lake.jpg" alt="Lake" width={900} height={600}
+      sizes="(max-width: 900px) 100vw, 900px" />
+
+    <.image src="/images/hero.jpg" alt="Summit" fill={true} sizes="100vw"
+      preload={true} style="width: 100%; height: auto;" />
+    ```
+    """
+    attr(:src, :string, required: true, doc: "Root-relative path or allowed HTTP(S) URL.")
+
+    attr(:alt, :string,
+      required: true,
+      doc: "Alternative text. Use an empty string for decoration."
+    )
+
+    attr(:width, :integer, default: nil, doc: "HTML width and fallback request width in pixels.")
+
+    attr(:height, :integer,
+      default: nil,
+      doc: "HTML height and fallback request height in pixels."
+    )
+
+    attr(:fill, :boolean,
+      default: false,
+      doc: "Omit dimensions and size the image with your CSS."
+    )
+
+    attr(:sizes, :string, default: nil, doc: "Describe the image's layout width to the browser.")
+
+    attr(:quality, :integer,
+      default: nil,
+      doc: "Output quality from 1 to 100. The optimizer defaults to 80."
+    )
+
+    attr(:format, :string, default: "webp", values: ~w(webp avif jpg png), doc: "Output format.")
+
+    attr(:loading, :string,
+      default: "lazy",
+      values: ~w(lazy eager),
+      doc: "Browser loading strategy."
+    )
+
+    attr(:preload, :boolean,
+      default: false,
+      doc: "Set eager loading and high fetch priority without adding a link tag."
+    )
+
+    attr(:unoptimized, :boolean,
+      default: false,
+      doc: "Keep the original URL and omit srcset. Validation still applies."
+    )
+
+    attr(:upscale, :boolean,
+      default: false,
+      doc: "Allow enlargement up to twice the source size."
+    )
+
+    attr(:path, :string, default: nil, doc: "Override the optimizer endpoint for this image.")
+
+    attr(:allowed_hosts, :list,
+      default: nil,
+      doc: "Replace the component host list for this image only."
+    )
+
+    attr(:rest, :global, doc: "Additional HTML attributes forwarded to the image.")
+
+    @spec image(map()) :: Phoenix.LiveView.Rendered.t()
     def image(assigns) do
       attrs = image_attrs(assigns)
       assigns = assign(assigns, :attrs, attrs)
@@ -39,8 +105,29 @@ if Code.ensure_loaded?(Phoenix.Component) do
     end
 
     @doc """
-    Returns normalized `<img>` attributes for the given image assigns.
+    Builds an attribute map without rendering HTML or fetching the image.
+
+    Pass the attributes from `image/1` as an atom-keyed map or keyword list.
+    Missing `:src` or `:alt` raises `KeyError` with otherwise valid inputs.
+    Invalid sizing or a disallowed source raises `ArgumentError`.
+
+        iex> attrs = PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "Logo", width: 80, height: 40)
+        iex> URI.decode_query(URI.parse(attrs.src).query)["w"]
+        "80"
+        iex> String.contains?(attrs.srcset, " 80w")
+        true
+
+        iex> attrs = PhoenixImage.Component.image_attrs(%{src: "/hero.jpg", alt: "", fill: true, preload: true})
+        iex> {attrs.loading, attrs.fetchpriority}
+        {"eager", "high"}
+
+        iex> PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "", fill: true, unoptimized: true)
+        %{src: "/logo.png", alt: "", loading: "lazy"}
+
+        iex> PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "", width: 80)
+        ** (ArgumentError) width and height are required when fill is false
     """
+    @spec image_attrs(map() | keyword()) :: map()
     def image_attrs(assigns) when is_map(assigns) do
       assigns
       |> validate_assigns!()
