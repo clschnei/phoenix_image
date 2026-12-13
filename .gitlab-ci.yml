@@ -86,6 +86,7 @@ hex_dry_run:
   stage: test
   interruptible: true
   script:
+    - mix docs --warnings-as-errors
     - mix hex.publish --dry-run --yes
 
 publish_hex:

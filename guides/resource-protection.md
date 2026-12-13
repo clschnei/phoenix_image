@@ -1,0 +1,180 @@
+# Resource protection
+
+Choose a mode based on what you know about your source images and deployment.
+The same limits apply to `PhoenixImage.Plug` and `PhoenixImage.Optimizer`.
+
+| Mode | Use when | What it limits |
+| --- | --- | --- |
+| Static (default) | You control input sizes | Concurrent jobs and queue length |
+| `:protected` | You need explicit input and processing limits | Source size, downloads, queues and estimated processing memory |
+| `:adaptive` | Your Linux container shares resources with other work | Protected limits plus dynamic processing concurrency and memory budget |
+
+**Version note:** `:protected`, `:adaptive` and their telemetry are unreleased
+changes since v0.3.0. On v0.3.0 use the static settings below.
+
+## Static concurrency
+
+```elixir
+config :phx_image,
+  max_concurrent_jobs: 2,
+  max_queued_jobs: 20,
+  queue_timeout: 5_000
+```
+
+The values shown are the startup defaults. `max_concurrent_jobs` and
+`queue_timeout` (milliseconds) must be positive integers. `max_queued_jobs` must
+be a non-negative integer; zero disables waiting. Invalid values prevent startup.
+The `:phx_image` application starts the controller automatically, with
+no consumer supervision changes or LiveView dependency. If your runtime
+disables automatic application startup, call
+`Application.ensure_all_started(:phx_image)` before using the optimizer.
+
+Plug requests and direct `PhoenixImage.Optimizer.process/2` calls share the same
+per-BEAM-node limit. A permit covers the pipeline from before the upstream fetch
+through encoding. When all permits are in use, requests wait synchronously in
+FIFO admission order without fetching their sources. A full queue returns
+`{:error, :busy}` immediately. If admission takes too long, the optimizer
+returns `{:error, :queue_timeout}`; this deadline covers waiting, including time
+in the controller's mailbox, and does not apply to active work. If admission is
+unavailable, the optimizer returns `{:error, :unavailable}`. The Plug maps all
+three errors to 503. The queue absorbs short bursts without increasing throughput.
+Keep the queue wait below your deployment's HTTP request timeout.
+
+Each admitted job runs in a supervised task. The controller monitors callers
+to remove abandoned waiters and reclaim active permits after their workers stop.
+If the controller crashes, its supervisor shuts down the old job processes
+before restarting admission. Waiting calls and calls interrupted by this shutdown
+return `{:error, :unavailable}`. The limit
+bounds concurrent pipelines; individual images can still use substantial memory
+and libvips manages its own native threads. Native work already underway may take
+time to stop.
+
+## Protected and adaptive configuration
+
+To enable protection with defaults, add `config :phx_image, mode: :protected`
+to your application configuration and restart. Check source compatibility first:
+these modes accept single-image JPEG, PNG and WebP inputs and reject redirects.
+For example, AVIF is still an output option but cannot be used as an input.
+
+Start with `:protected` for fixed stage limits. Change `mode` to `:adaptive`
+to also tune processing concurrency. Both use these startup defaults:
+
+```elixir
+config :phx_image,
+  mode: :protected,
+  input_limits: [
+    max_bytes: 10_485_760, max_pixels: 25_000_000, max_dimension: 8192,
+    max_output_dimension: 4096, probe_bytes: 262_144, fetch_timeout: 5000
+  ],
+  fetch: [
+    max_concurrent: 4, max_queued: 20, queue_timeout: 5000,
+    retained_bytes: 67_108_864
+  ],
+  processing: [
+    max_concurrent: 4, max_queued: 10, queue_timeout: 5000,
+    memory_budget: 536_870_912
+  ]
+```
+
+Omit any nested setting to use its default. The three sections are keyword
+lists; unknown section entries and invalid values prevent startup. Use positive
+integers (bytes, pixels, job counts and milliseconds). `max_queued` can be zero
+to disable waiting. Timeouts cannot exceed 2,147,483,647 ms. `retained_bytes`
+must cover at least one `max_bytes`. The static settings above apply only to
+`:static`. To roll back, remove `mode` or set it to `:static` and restart.
+
+**Limits are per BEAM node.** Budget for other applications, nodes and native
+work sharing the container. Input and admission limits are enforced, but
+memory costs are estimates. Even one image or an already-running native
+operation can exceed its estimate. There is no guarantee against OOM or CPU
+saturation. Neither mode changes global libvips thread settings.
+
+## Inputs and deadlines
+
+1. Each fetch reserves `max_bytes` before starting. A single streamed GET
+   requests identity encoding, without HEAD, redirects or application retries.
+   Oversized `Content-Length` is rejected at headers; each body chunk is
+   counted before appending, regardless of the advertised length. The fetch
+   deadline covers connection setup, download and probing together.
+2. Only the first `probe_bytes` (or the entire body if shorter) are inspected
+   for dimensions. Supported inputs are single-image JPEG (SOF0/1/2 through
+   start of scan), PNG (through first IDAT header), and WebP (VP8/VP8L/VP8X).
+   MPF JPEG, APNG, animated WebP, other formats and non-identity content
+   encodings are rejected. Long metadata can exhaust the prefix. The decoder
+   must agree with the probed dimensions and report one page.
+3. Both source sides and their product are limited. The output side limit
+   applies to requested dimensions, the inferred aspect-ratio box (rounded
+   up before upscale clamping), and the actual result before encoding.
+   With no resize, the source must fit the output cap too. Plug's 8192px
+   parameter ceiling still applies. Direct `Optimizer.process/2` calls must
+   supply positive integer dimensions or omit them; invalid types and
+   non-positive dimensions return `{:error, {:bad_request, message}}`.
+4. The worker keeps the binary in memory, releasing the fetch slot and
+   reducing its input reservation to actual bytes through processing. No
+   temporary files are used. The byte counter covers payloads, not socket
+   buffers, allocator overhead, copies or encoded responses. The controller
+   reserves **16 MiB + 16 bytes/source pixel + 16 bytes/output box pixel**
+   (32 per output pixel for AVIF) before decoding. This is a starting
+   allowance for decode, resize and encode, not a prediction of peak RSS.
+
+Each stage has strict FIFO admission, its own queue capacity and a separate
+waiting deadline including controller mailbox time. A large job can hold up
+smaller jobs. An estimate above the configured budget fails immediately;
+temporary shortages wait subject to queue limits. Set the HTTP timeout above
+both waits **plus** fetch and expected processing/response time. There is no
+processing deadline. On caller loss, workers are stopped; capacity is reclaimed
+after worker exit. Controller restart drains the old workers before reopening.
+
+## Troubleshooting
+
+For a 413, check source dimensions and byte size first, then the requested
+output box and memory estimate. A 503 indicates temporary capacity or
+availability problems; increasing the queue only helps with short bursts.
+Use [telemetry](telemetry.md) to identify the affected stage.
+
+| HTTP | Optimizer error reason in protected modes |
+| --- | --- |
+| 400 / 403 | Existing Plug parameter / host checks |
+| 404 | `:not_found` |
+| 413 | `:source_limit`, `:output_limit`, `:memory_limit` |
+| 415 | `:unsupported_input` |
+| 422 | `:invalid_metadata` (inconclusive recognized header or decoder mismatch) |
+| 500 | Image processing error string |
+| 502 | `:fetch_failed` (other upstream errors, including redirects) |
+| 503 | `:busy`, `:queue_timeout`, `:unavailable`; same retry and no-store headers as static |
+| 504 | `:fetch_timeout` |
+
+## How adaptive mode adjusts concurrency
+
+Processing starts at one. Linux sampling runs once per second using unified
+cgroup v2 at `/sys/fs/cgroup` and `/proc/self/cgroup`. CPU capacity is the
+minimum of `cpuset.cpus.effective` count, process `Cpus_allowed_list` count
+and visible `cpu.max` quota/period. Ancestor checks include the mount root
+when its limit files exist, including a container namespace root. The worker ceiling is that capacity
+rounded up, capped by `processing.max_concurrent`. CPU load uses the change
+in `cpu.stat` `usage_usec` divided by elapsed time and capacity.
+
+Available bytes and free fraction use the tightest of host `MemAvailable`
+relative to `MemTotal` and finite `memory.max` minus `memory.current` relative
+to that limit across sampled groups. The controller allows total outstanding
+estimates up to the smaller of half available bytes and `memory_budget`.
+This deliberately counts reservations even when usage already reflects some
+allocations. `/proc/self/status` `VmRSS` includes native resident allocations
+and is reported for monitoring, not subtracted again.
+
+- Below 5% free or 32 MiB available, pause new processing immediately.
+  Running jobs finish and queued deadlines continue.
+- Below 15% free or at least 95% CPU for two successive samples, reduce the
+  target by one, down to one outside a pause. A lower CPU ceiling applies
+  immediately (`:cpu_ceiling`) and restarts the increase cooldown. No tuning
+  decision cancels active jobs.
+- At least 25% free and under 75% CPU for three successive samples with
+  queued demand and a successful completion in the last three samples permits
+  one more job. A pressure sample breaks this window. Wait five fresh samples
+  after a change before increasing again. A pending read does not consume
+  completions or count as a new sample.
+  Recovery from zero uses the same headroom and cooldown without requiring
+  demand or completions.
+- Missing, failed or stale (>3 seconds) measurements, cgroup v1, unsupported
+  mounts and non-Linux systems fall back to one processing job and the
+  configured memory budget. Fetch limits and queues never scale.

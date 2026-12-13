@@ -1,0 +1,74 @@
+# Responsive images
+
+`PhoenixImage.Component` builds the URLs. The browser chooses which one to
+load using the available widths, the layout width and the screen's pixel density.
+Mount `PhoenixImage.Plug` and import the component as shown in the [quick start](../README.md).
+
+## Fixed-size image
+
+```heex
+<.image src="/images/avatar.jpg" alt="Maya Chen" width={96} height={96} />
+```
+
+Without `sizes` or `fill`, the default candidates here are 16, 32, 48, 64
+and 96 pixels wide. The component includes the requested width and filters
+out larger `image_sizes`. Use a source with the intended aspect ratio:
+the optimizer preserves proportions, even for a square box.
+
+## Flexible layout
+
+```heex
+<.image
+  src="/images/ridge.jpg"
+  alt="A trail along the ridge"
+  width={1200}
+  height={800}
+  sizes="(max-width: 600px) 100vw, 600px"
+  style="width: 100%; max-width: 600px; height: auto;"
+/>
+```
+
+Here the image takes up the viewport width on small screens and stops at
+600 CSS pixels. `sizes` describes that layout to the browser; CSS sets it.
+A nonempty `sizes` switches the candidates to `device_sizes`, so a high-density
+display can request a 1200-pixel image for a 600-pixel slot.
+
+The fallback `src` includes both dimensions. Each `srcset` candidate asks
+only for a width. Choose widths your source can supply: by default, an
+oversized request returns the original dimensions.
+
+## Prioritize a hero image
+
+```heex
+<div style="aspect-ratio: 3 / 1;">
+  <.image
+    src="/images/ridge.jpg"
+    alt="Snow falling over the ridge"
+    fill={true}
+    sizes="100vw"
+    preload={true}
+    style="width: 100%; height: 100%; object-fit: cover;"
+  />
+</div>
+```
+
+`fill` omits HTML dimensions and selects `device_sizes`. The container reserves
+the space, and `object-fit: cover` crops the displayed image in the browser.
+`preload` sets `loading="eager"` and `fetchpriority="high"` on the image.
+Reserve this for important images visible on first load.
+
+## Customize candidate widths
+
+These are the defaults in `config/config.exs`:
+
+```elixir
+config :phx_image, :image_component,
+  optimize_path: "/images/optimize",
+  device_sizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
+  image_sizes: [16, 32, 48, 64, 96, 128, 256, 384],
+  allowed_hosts: []
+```
+
+Use positive pixel widths within the Plug and deployment limits. Keep the
+list short enough that common layouts reuse the same cached variants.
+If you change `optimize_path`, mount the Plug at the new path too.
