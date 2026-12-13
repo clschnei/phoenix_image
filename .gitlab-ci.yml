@@ -1,64 +1,77 @@
 workflow:
+  auto_cancel:
+    on_new_commit: interruptible
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_TAG
+    # An open MR already runs the checks for this push.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
     - if: $CI_COMMIT_BRANCH
 
 stages:
   - test
   - deploy
 
-precommit:
-  stage: test
+default:
   image: elixir:1.19
+  before_script:
+    - mix local.hex --if-missing --force
+    - mix local.rebar --if-missing --force
+
+.cached_mix:
   variables:
-    MIX_ENV: test
+    MIX_HOME: "$CI_PROJECT_DIR/.mix"
+    HEX_HOME: "$CI_PROJECT_DIR/.hex"
   cache:
     key:
+      prefix: "$CI_JOB_NAME-elixir-1.19"
       files:
         - mix.lock
     paths:
+      - .mix/
+      - .hex/packages/
       - deps/
       - _build/
       - priv/plts/
+
+precommit:
+  extends: .cached_mix
+  stage: test
+  interruptible: true
+  variables:
+    MIX_ENV: test
   script:
-    - mix local.hex --force
-    - mix local.rebar --force
     - mix deps.get
     - mix compile --warnings-as-errors
     - mix precommit
     - mix compile --no-optional-deps --warnings-as-errors
 
 latest_deps:
+  extends: .cached_mix
   stage: test
-  image: elixir:1.19
+  interruptible: true
   variables:
     MIX_ENV: test
   cache:
-    key: latest-deps
-    paths:
-      - deps/
-      - _build/
+    key: latest-deps-elixir-1.19
   script:
-    - mix local.hex --force
-    - mix local.rebar --force
     - mix deps.unlock --all
     - mix deps.get
     - mix compile --warnings-as-errors
     - mix test
 
 .hex_release:
-  image: elixir:1.19
   variables:
     MIX_ENV: dev
   before_script:
-    - mix local.hex --force
-    - mix local.rebar --force
+    - !reference [default, before_script]
     - mix deps.get --check-locked
 
 hex_dry_run:
-  extends: .hex_release
+  extends: [.cached_mix, .hex_release]
   stage: test
+  interruptible: true
   script:
     - mix hex.publish --dry-run --yes
 
@@ -80,20 +93,11 @@ publish_hex:
     - mix hex.publish --yes
 
 pages:
+  extends: .cached_mix
   stage: deploy
-  image: elixir:1.19
   variables:
     MIX_ENV: dev
-  cache:
-    key:
-      files:
-        - mix.lock
-    paths:
-      - deps/
-      - _build/
   script:
-    - mix local.hex --force
-    - mix local.rebar --force
     - mix deps.get
     - mix docs
     - rm -rf public
