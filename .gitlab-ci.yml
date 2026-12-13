@@ -48,16 +48,15 @@ precommit:
     - mix compile --no-optional-deps --warnings-as-errors
 
 resource_workload:
+  extends: .cached_mix
   stage: test
-  image: elixir:1.19
+  interruptible: true
   tags: [saas-linux-small-amd64]
   variables:
     MIX_ENV: test
     EXPECTED_CPU_CAPACITY: "2"
     MAX_HEADROOM_MIB: "8192"
   script:
-    - mix local.hex --force
-    - mix local.rebar --force
     - mix deps.get --check-locked
     - mix test --only resource_workload test/resource_workload_test.exs
 
