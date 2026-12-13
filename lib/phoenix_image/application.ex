@@ -6,16 +6,33 @@ defmodule PhoenixImage.Application do
 
   @impl true
   def start(_type, _args) do
-    with {:ok, settings} <- settings() do
-      children = [
-        {Task.Supervisor, name: PhoenixImage.Jobs},
-        {PhoenixImage.Admission, settings}
-      ]
-
+    with {:ok, children} <- children(Application.get_env(:phx_image, :mode, :static)) do
       # Close admission first on shutdown, and restart it only after the old tasks stop.
       Supervisor.start_link(children, strategy: :one_for_all, name: PhoenixImage.Supervisor)
     end
   end
+
+  defp children(:static) do
+    with {:ok, settings} <- settings() do
+      {:ok, [{Task.Supervisor, name: PhoenixImage.Jobs}, {PhoenixImage.Admission, settings}]}
+    end
+  end
+
+  defp children(mode) when mode in [:protected, :adaptive] do
+    with {:ok, settings} <- PhoenixImage.Limits.load(Application.get_all_env(:phx_image)) do
+      {:ok,
+       [
+         {Finch,
+          name: PhoenixImage.HTTP,
+          pools: %{default: [size: settings.fetch.max_concurrent, pool_max_idle_time: 60_000]}},
+         {Task.Supervisor, name: PhoenixImage.Jobs},
+         {PhoenixImage.Protected, Map.put(settings, :mode, mode)}
+       ]}
+    end
+  end
+
+  defp children(_),
+    do: {:error, "config :phx_image, :mode must be :static, :protected or :adaptive"}
 
   defp settings do
     Enum.reduce_while(@settings, {:ok, %{}}, fn {key, {default, minimum}}, {:ok, settings} ->

@@ -45,6 +45,7 @@ precommit:
     - mix deps.get
     - mix compile --warnings-as-errors
     - mix precommit
+    - mix test test/resource_workload.exs
     - mix compile --no-optional-deps --warnings-as-errors
 
 latest_deps:

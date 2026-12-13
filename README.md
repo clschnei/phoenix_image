@@ -161,7 +161,7 @@ GET /images/optimize?src=/images/logo.png&w=320
   `Image optimization queue wait expired`, or `Image optimization unavailable`.
   These responses include `Retry-After: 1` and `Cache-Control: no-store`.
 
-### Concurrent Optimization
+### Concurrent Optimization (default: `:static`)
 
 ```elixir
 config :phx_image,
@@ -197,6 +197,138 @@ return `{:error, :unavailable}`. The limit
 bounds concurrent pipelines; individual images can still use substantial memory
 and libvips manages its own native threads. Native work already underway may take
 time to stop.
+
+### Opt-in resource protection
+
+Start with `:protected` for fixed stage limits. Change `mode` to `:adaptive`
+to also tune processing concurrency. Both use these startup defaults:
+
+```elixir
+config :phx_image,
+  mode: :protected,
+  input_limits: [
+    max_bytes: 10_485_760, max_pixels: 25_000_000, max_dimension: 8192,
+    max_output_dimension: 4096, probe_bytes: 262_144, fetch_timeout: 5000
+  ],
+  fetch: [
+    max_concurrent: 4, max_queued: 20, queue_timeout: 5000,
+    retained_bytes: 67_108_864
+  ],
+  processing: [
+    max_concurrent: 4, max_queued: 10, queue_timeout: 5000,
+    memory_budget: 536_870_912
+  ]
+```
+
+Omit any nested setting to use its default. The three sections are keyword
+lists; unknown section entries and invalid values prevent startup. Use positive
+integers (bytes, pixels, job counts and milliseconds). `max_queued` can be zero
+to disable waiting. Timeouts cannot exceed 2,147,483,647 ms. `retained_bytes`
+must cover at least one `max_bytes`. The static settings above apply only to
+`:static`. To roll back, remove `mode` or set it to `:static` and restart.
+
+**Limits are per BEAM node.** Budget for other applications, nodes and native
+work sharing the container. Input and admission limits are enforced, but
+memory costs are estimates. Even one image or an already-running native
+operation can exceed its estimate. There is no guarantee against OOM or CPU
+saturation. Neither mode changes global libvips thread settings.
+
+#### Inputs and deadlines
+
+1. Each fetch reserves `max_bytes` before starting. A single streamed GET
+   requests identity encoding, without HEAD, redirects or application retries.
+   Oversized `Content-Length` is rejected at headers; each body chunk is
+   counted before appending, regardless of the advertised length. The fetch
+   deadline covers connection setup, download and probing together.
+2. Only the first `probe_bytes` (or the entire body if shorter) are inspected
+   for dimensions. Supported inputs are single-image JPEG (SOF0/1/2 through
+   start of scan), PNG (through first IDAT header), and WebP (VP8/VP8L/VP8X).
+   MPF JPEG, APNG, animated WebP, other formats and non-identity content
+   encodings are rejected. Long metadata can exhaust the prefix. The decoder
+   must agree with the probed dimensions and report one page.
+3. Both source sides and their product are limited. The output side limit
+   applies to requested dimensions, the inferred aspect-ratio box (rounded
+   up before upscale clamping), and the actual result before encoding.
+   With no resize, the source must fit the output cap too. Plug's 8192px
+   parameter ceiling still applies.
+4. The worker keeps the binary in memory, releasing the fetch slot and
+   reducing its input reservation to actual bytes through processing. No
+   temporary files are used. The byte counter covers payloads, not socket
+   buffers, allocator overhead, copies or encoded responses. The controller
+   reserves **16 MiB + 16 bytes/source pixel + 16 bytes/output box pixel**
+   (32 per output pixel for AVIF) before decoding. This is a starting
+   allowance for decode, resize and encode, not a prediction of peak RSS.
+
+Each stage has strict FIFO admission, its own queue capacity and a separate
+waiting deadline including controller mailbox time. A large job can hold up
+smaller jobs. An estimate above the configured budget fails immediately;
+temporary shortages wait subject to queue limits. Set the HTTP timeout above
+both waits **plus** fetch and expected processing/response time. There is no
+processing deadline. On caller loss, workers are stopped; capacity is reclaimed
+after worker exit. Controller restart drains the old workers before reopening.
+
+| HTTP | Optimizer error reason in protected modes |
+| --- | --- |
+| 400 / 403 | Existing Plug parameter / host checks |
+| 404 | `:not_found` |
+| 413 | `:source_limit`, `:output_limit`, `:memory_limit` |
+| 415 | `:unsupported_input` |
+| 422 | `:invalid_metadata` (inconclusive recognized header or decoder mismatch) |
+| 500 | Image processing error string |
+| 502 | `:fetch_failed` (other upstream errors, including redirects) |
+| 503 | `:busy`, `:queue_timeout`, `:unavailable`; same retry and no-store headers as static |
+| 504 | `:fetch_timeout` |
+
+#### Adaptive mode
+
+Processing starts at one. Linux sampling runs once per second using unified
+cgroup v2 at `/sys/fs/cgroup` and `/proc/self/cgroup`. CPU capacity is the
+minimum of `cpuset.cpus.effective` count, process `Cpus_allowed_list` count
+and visible `cpu.max` quota/period. The worker ceiling is that capacity
+rounded up, capped by `processing.max_concurrent`. CPU load uses the change
+in `cpu.stat` `usage_usec` divided by elapsed time and capacity.
+
+Available bytes and free fraction use the tightest of host `MemAvailable`
+relative to `MemTotal` and finite `memory.max` minus `memory.current` relative
+to that limit across sampled groups. The controller allows total outstanding
+estimates up to the smaller of half available bytes and `memory_budget`.
+This deliberately counts reservations even when usage already reflects some
+allocations. `/proc/self/status` `VmRSS` includes native resident allocations
+and is reported for monitoring, not subtracted again.
+
+- Below 5% free or 32 MiB available, pause new processing immediately.
+  Running jobs finish and queued deadlines continue.
+- Below 15% free or at least 95% CPU for two successive samples, reduce the
+  target by one, down to one outside a pause. A lower CPU ceiling applies
+  immediately. No tuning decision cancels active jobs.
+- At least 25% free and under 75% CPU for three successive samples with
+  queued demand and a successful completion during that window permits
+  one more job. Wait five samples after a change before increasing again.
+  Recovery from zero uses the same headroom and cooldown without requiring
+  demand or completions.
+- Missing, failed or stale (>3 seconds) measurements, cgroup v1, unsupported
+  mounts and non-Linux systems fall back to one processing job and the
+  configured memory budget. Fetch limits and queues never scale.
+
+#### Monitoring and rollout
+
+Attach handlers to `[:phoenix_image, event]` in either opt-in mode:
+
+| Event | Measurements and metadata |
+| --- | --- |
+| `:state` | `fetch_active`, `fetch_waiting`, `processing_active`, `processing_waiting`, `retained_bytes` (including fetch reservations), `reserved_bytes`, `target` |
+| `:admit` | `wait_ms`, `estimated_bytes`; metadata `stage` |
+| `:complete` | Successful processing `duration_ms` excluding fetch and waits; metadata `stage` |
+| `:reject` | `count`; metadata `stage`, `reason` including deadline and overload errors |
+| `:resources` | Adaptive `at` (monotonic ms), `capacity`, `usage_us`, `headroom`, `free_ratio`, `rss`, or failure metadata `reason` |
+| `:policy` | Adaptive `target`, `budget`, `completions` since last update; metadata `reason` (e.g. `:increase`, `:pressure`, `:critical`, `:stale`, `:unsupported_platform`) |
+
+Canary with small limits, compare RSS and container usage against reservations,
+then monitor waits, processing time, rejects and fallback reasons before
+raising ceilings. Run `mix test test/resource_workload.exs` separately in a
+Linux cgroup v2 container to exercise mixed inputs and print samples. Repeat
+under your deployment quotas and with representative images before tuning;
+compressed size alone does not predict processing or output size.
 
 ## Requirements
 

@@ -6,7 +6,8 @@ defmodule PhoenixImage.Optimizer do
   application starts it automatically, including without LiveView. If automatic
   application startup is disabled, start `:phx_image` before using the optimizer.
 
-  Startup configuration and defaults:
+  Static startup configuration and defaults (see README for `:protected` and
+  `:adaptive` modes, input errors and separate stage deadlines):
 
       config :phx_image,
         max_concurrent_jobs: 2,
@@ -53,11 +54,43 @@ defmodule PhoenixImage.Optimizer do
     interrupted by a shutdown
   """
   def process(source, options \\ []) do
-    PhoenixImage.Admission.run(fn ->
-      with {:ok, binary} <- fetch_image(source) do
-        do_process(binary, options)
-      end
-    end)
+    case Process.whereis(PhoenixImage.Protected) do
+      nil ->
+        PhoenixImage.Admission.run(fn ->
+          with {:ok, binary} <- fetch_image(source) do
+            do_process(binary, options, nil)
+          end
+        end)
+
+      controller ->
+        PhoenixImage.Protected.run(controller, fn limits, reserve ->
+          with :ok <- check_output(options[:width] || 1, options[:height] || 1, limits),
+               {:ok, binary, {w, h} = size} <- PhoenixImage.Download.fetch(source, limits),
+               {ow, oh} <- output_size(w, h, options),
+               :ok <- check_output(ow, oh, limits),
+               :ok <- reserve.(byte_size(binary), estimate(w * h, ow * oh, options)) do
+            do_process(binary, options, {size, limits})
+          end
+        end)
+    end
+  end
+
+  defp output_size(w, h, opts) do
+    case {opts[:width], opts[:height]} do
+      {nil, nil} -> {w, h}
+      {nil, y} -> {div(w * y + h - 1, h), y}
+      {x, nil} -> {x, div(h * x + w - 1, w)}
+      box -> box
+    end
+  end
+
+  defp estimate(source, output, opts) do
+    encoder = if opts[:format] == :avif, do: 32, else: 16
+    16_777_216 + 16 * source + encoder * output
+  end
+
+  defp check_output(w, h, limits) do
+    if max(w, h) <= limits.max_output_dimension, do: :ok, else: {:error, :output_limit}
   end
 
   defp fetch_image(source) do
@@ -69,7 +102,7 @@ defmodule PhoenixImage.Optimizer do
     end
   end
 
-  defp do_process(binary, options) do
+  defp do_process(binary, options, protection) do
     width = Keyword.get(options, :width)
     height = Keyword.get(options, :height)
     quality = Keyword.get(options, :quality, 80)
@@ -79,11 +112,17 @@ defmodule PhoenixImage.Optimizer do
     suffix = suffix_for(format)
 
     with {:ok, image} <- Image.from_binary(binary),
+         :ok <- verify_source(image, protection),
          :ok <- check_format_support(suffix),
          {:ok, image, meta} <- resize_image(image, width, height, upscale, max_upscale_factor),
+         :ok <- verify_output(image, protection),
          {:ok, processed_binary} <- Image.write(image, :memory, suffix: suffix, quality: quality) do
       {:ok, processed_binary, MIME.type(String.trim_leading(suffix, ".")), meta}
     else
+      {:error, reason} = error
+      when reason in [:unsupported_input, :invalid_metadata, :output_limit] ->
+        error
+
       {:error, :unsupported_format} ->
         {:error,
          "Unsupported format: #{format}. Your libvips installation might be missing the required encoder (e.g., libwebp, libavif)."}
@@ -92,6 +131,21 @@ defmodule PhoenixImage.Optimizer do
         {:error, "Image processing failed: #{inspect(reason)}"}
     end
   end
+
+  defp verify_source(_, nil), do: :ok
+
+  defp verify_source(image, {size, _}) do
+    cond do
+      Image.pages(image) != 1 -> {:error, :unsupported_input}
+      {Image.width(image), Image.height(image)} != size -> {:error, :invalid_metadata}
+      true -> :ok
+    end
+  end
+
+  defp verify_output(_, nil), do: :ok
+
+  defp verify_output(image, {_, limits}),
+    do: check_output(Image.width(image), Image.height(image), limits)
 
   defp check_format_support(suffix) do
     case Vix.Vips.Foreign.get_suffixes() do

@@ -1,0 +1,124 @@
+defmodule PhoenixImage.ProtectionTest do
+  use ExUnit.Case, async: true
+  alias PhoenixImage.{Download, Limits, Probe, Resources, Policy}
+
+  setup do
+    {:ok, config} = Limits.load([])
+    %{limits: config.input_limits, config: Map.put(config, :mode, :adaptive)}
+  end
+
+  test "invalid limits fail before admission starts" do
+    for opts <- [
+          [fetch: [max_queued: -1]],
+          [processing: [queue_timeout: 0]],
+          [fetch: [retained_bytes: 20]],
+          [input_limits: [unknown: 1]],
+          [fetch: false]
+        ] do
+      assert {:error, _} = Limits.load(opts)
+    end
+  end
+
+  test "rejects advertised size before data and counts chunks independently of headers", %{
+    limits: limits
+  } do
+    limits = %{limits | max_bytes: 5}
+
+    assert {:halt, {:error, :source_limit}} =
+             Download.consume({:headers, [{"content-length", "6"}]}, {<<>>, nil}, limits)
+
+    for headers <- [[], [{"content-length", "1"}]] do
+      {:cont, acc} = Download.consume({:headers, headers}, {<<>>, nil}, limits)
+      {:cont, acc} = Download.consume({:data, "12345"}, acc, limits)
+      assert {:halt, {:error, :source_limit}} = Download.consume({:data, "6"}, acc, limits)
+    end
+  end
+
+  test "real files, truncated probes, side and pixel caps", %{limits: limits} do
+    image = Image.new!(40, 20, color: :green)
+
+    for suffix <- [".png", ".jpg", ".webp"] do
+      {:ok, body} = Image.write(image, :memory, suffix: suffix)
+      assert {:ok, {40, 20}} = Probe.read(body, limits)
+      assert {:error, :invalid_metadata} = Probe.read(body, %{limits | probe_bytes: 12})
+      assert {:error, :source_limit} = Probe.read(body, %{limits | max_pixels: 799})
+      assert {:error, :source_limit} = Probe.read(body, %{limits | max_dimension: 39})
+    end
+  end
+
+  test "rejects animated and multipage headers", %{limits: l} do
+    for data <- [
+          <<"RIFF", 0::32, "WEBPVP8X", 10::little-32, 2, 0::72>>,
+          <<137, "PNG\r\n", 26, 10, 13::32, "IHDR", 1::32, 1::32, 0::72, 8::32, "acTL">>,
+          <<255, 216, 255, 226, 6::16, "MPF", 0>>,
+          "GIF89a"
+        ] do
+      assert {:error, :unsupported_input} = Probe.read(data, l)
+    end
+  end
+
+  test "nested cgroup v2 quota, affinity, RSS and tightest memory constraint" do
+    files = %{
+      "/proc/self/cgroup" => "0::/parent/child\n",
+      "/proc/self/status" => "VmRSS: 123 kB\nCpus_allowed_list: 0-1,4\n",
+      "/proc/meminfo" => "MemAvailable: 700 kB\nMemTotal: 1000 kB\n",
+      "/sys/fs/cgroup/parent/child/cpuset.cpus.effective" => "0-3,5",
+      "/sys/fs/cgroup/parent/child/cpu.stat" => "usage_usec 500",
+      "/sys/fs/cgroup/parent/child/cpu.max" => "max 100000",
+      "/sys/fs/cgroup/parent/child/memory.max" => "max",
+      "/sys/fs/cgroup/parent/cpu.max" => "150000 100000",
+      "/sys/fs/cgroup/parent/memory.max" => "1000000",
+      "/sys/fs/cgroup/parent/memory.current" => "800000"
+    }
+
+    assert {:ok, %{capacity: 1.5, headroom: 200_000, free_ratio: 0.2, rss: 125_952}} =
+             Resources.read(&Map.fetch!(files, &1))
+
+    assert {:error, :unsupported_cgroup} = Resources.read(fn _ -> "1:cpu:/" end)
+
+    assert {:error, :unavailable} =
+             Resources.read(fn path ->
+               raise File.Error, reason: :enoent, action: "read", path: path
+             end)
+  end
+
+  test "demand, sustained pressure, critical pause, cooldown and fallback", %{config: config} do
+    p = Policy.new(config)
+    sample = %{capacity: 4, headroom: 500_000_000, usage_us: 0, free_ratio: 0.5, at: 0}
+
+    step = fn p, t, free ->
+      Policy.step(
+        p,
+        {:ok, %{sample | at: t * 1000, free_ratio: free}},
+        t * 1000,
+        true,
+        1,
+        config.processing
+      )
+    end
+
+    idle =
+      Enum.reduce(1..5, p, fn t, p ->
+        Policy.step(p, {:ok, %{sample | at: t}}, t, false, 1, config.processing)
+      end)
+
+    assert idle.target == 1
+    p = Enum.reduce(1..3, p, &step.(&2, &1, 0.5))
+    assert %{target: 2, budget: 250_000_000} = p
+    assert step.(p, 4, 0.1).target == 2
+    assert step.(step.(p, 4, 0.1), 5, 0.1).target == 1
+    paused = step.(p, 4, 0.01)
+    assert paused.target == 0
+    recovering = Enum.reduce(5..8, paused, &step.(&2, &1, 0.5))
+    assert recovering.target == 0
+    assert step.(recovering, 9, 0.5).target == 1
+
+    assert %{reason: :stale, target: 1} =
+             Policy.step(p, {:ok, sample}, 4000, true, 1, config.processing)
+
+    for reason <- [:unsupported_platform, :unavailable] do
+      assert %{reason: ^reason, target: 1} =
+               Policy.step(p, {:error, reason}, 4000, true, 1, config.processing)
+    end
+  end
+end

@@ -25,6 +25,8 @@ defmodule PhoenixImage.Plug do
   - `400` invalid parameters.
   - `403` disallowed source host.
   - `404` source not found upstream.
+  - Protected modes: `413` limits exceeded, `415` unsupported input,
+    `422` invalid metadata, `502` upstream failure, `504` fetch deadline.
   - `500` upstream or processing error.
   - `503` optimization queue full, queue wait expired, or optimization unavailable.
     These responses halt the connection and include `Retry-After: 1` and
@@ -37,6 +39,16 @@ defmodule PhoenixImage.Plug do
   @default_cache_control "public, max-age=31536000, immutable"
   @max_upscale_factor 2.0
   @max_dimension 8192
+  @protected_errors %{
+    source_limit: 413,
+    output_limit: 413,
+    memory_limit: 413,
+    unsupported_input: 415,
+    invalid_metadata: 422,
+    fetch_failed: 502,
+    fetch_timeout: 504,
+    not_found: 404
+  }
 
   @impl true
   def init(opts) do
@@ -70,6 +82,9 @@ defmodule PhoenixImage.Plug do
         |> put_resp_header("cache-control", "no-store")
         |> send_resp(503, unavailable_message(reason))
         |> halt()
+
+      {:error, reason} when is_map_key(@protected_errors, reason) ->
+        send_resp(conn, Map.fetch!(@protected_errors, reason), "Image error: #{reason}")
 
       {:error, reason} when is_binary(reason) ->
         status = if String.contains?(reason, "status 404"), do: 404, else: 500
