@@ -105,21 +105,35 @@ defmodule PhoenixImage.PlugTest do
       assert Image.width(image) == 40
     end
 
-    test "supports all output formats", %{port: port, image_url: image_url} do
+    test "serves supported output formats and handles missing encoders", %{
+      port: port,
+      image_url: image_url
+    } do
       expected_media = %{
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "jpg" => "image/jpeg",
-        "png" => "image/png"
+        webp: "image/webp",
+        avif: "image/avif",
+        jpg: "image/jpeg",
+        png: "image/png"
       }
 
-      for format <- ~w(webp avif jpg png) do
-        conn = local_conn(port, %{"src" => image_url, "f" => format})
-        conn = PhoenixImage.Plug.call(conn, [])
+      for {format, mime} <- expected_media do
+        conn =
+          port
+          |> local_conn(%{"src" => image_url, "f" => Atom.to_string(format)})
+          |> PhoenixImage.Plug.call([])
 
-        assert conn.status == 200
-        assert media_type(conn) == Map.fetch!(expected_media, format)
-        assert byte_size(conn.resp_body) > 0
+        case Vix.Vips.Foreign.find_save_buffer(".#{format}") do
+          {:ok, _} ->
+            assert conn.status == 200
+            assert media_type(conn) == mime
+            assert byte_size(conn.resp_body) > 0
+
+          {:error, _} ->
+            assert {:error, :encoder_unavailable} =
+                     PhoenixImage.Optimizer.process(image_url, format: format)
+
+            assert %{status: 500, halted: true, resp_body: "Image optimization failed"} = conn
+        end
       end
     end
 
@@ -385,13 +399,11 @@ defmodule PhoenixImage.PlugTest do
       } do
         source = base_url <> unquote(path)
 
-        assert {:error, "Image processing failed: " <> reason} =
-                 PhoenixImage.Optimizer.process(source)
+        assert {:error, :invalid_image} = PhoenixImage.Optimizer.process(source)
 
         conn = PhoenixImage.Plug.call(local_conn(port, %{"src" => source}), [])
 
-        assert conn.status == 500
-        assert conn.resp_body == "Error: Image processing failed: " <> reason
+        assert %{status: 422, halted: true, resp_body: "Source image could not be read"} = conn
       end
     end
 
@@ -404,16 +416,14 @@ defmodule PhoenixImage.PlugTest do
           end
         )
 
-      assert {:error, "Failed to fetch image: expected a binary body"} =
-               PhoenixImage.Optimizer.process(source)
+      assert {:error, :fetch_failed} = PhoenixImage.Optimizer.process(source)
     end
 
     test "returns 404 when source image is not found", %{port: port, base_url: base_url} do
       conn = local_conn(port, %{"src" => base_url <> "/non-existent.png"})
       conn = PhoenixImage.Plug.call(conn, [])
 
-      assert conn.status == 404
-      assert conn.resp_body =~ "Error:"
+      assert %{status: 404, halted: true, resp_body: "Source image not found"} = conn
     end
 
     test "uses cache-control option override", %{port: port, image_url: image_url} do

@@ -59,13 +59,17 @@ defmodule PhoenixImage.Plug do
   - `400` invalid parameters.
   - `403` disallowed source host or transformation variant.
   - `404` source not found upstream.
-  - Protected modes: `413` limits exceeded, `415` unsupported input,
-    `422` invalid metadata, `502` upstream failure, `504` fetch deadline.
-  - `500` static upstream failure or processing error.
+  - `413` limits exceeded or `415` unsupported input (protected modes).
+  - `422` unreadable image or invalid image metadata.
+  - `500` unavailable encoder or image processing failure.
+  - `502` other upstream failure.
   - `503` optimization queue full, queue wait expired, or optimization unavailable.
     These responses include `Retry-After: 1` and
     `Cache-Control: no-store`. See [resource protection](guides/resource-protection.md)
     for queue configuration and protected mode errors.
+  - `504` upstream fetch timed out.
+
+  Upstream and image processing error bodies do not include internal diagnostics.
   """
   import Plug.Conn
 
@@ -86,15 +90,22 @@ defmodule PhoenixImage.Plug do
   ]
   @source_authority ~r/\A(?:https?:)?\/\/([^\/?#]*)/i
   @host_and_port ~r/\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?\z/
-  @protected_errors %{
-    source_limit: 413,
-    output_limit: 413,
-    memory_limit: 413,
-    unsupported_input: 415,
-    invalid_metadata: 422,
-    fetch_failed: 502,
-    fetch_timeout: 504,
-    not_found: 404
+  @internal_error {500, "Image optimization failed"}
+  @error_responses %{
+    not_found: {404, "Source image not found"},
+    source_limit: {413, "Image error: source_limit"},
+    output_limit: {413, "Image error: output_limit"},
+    memory_limit: {413, "Image error: memory_limit"},
+    unsupported_input: {415, "Image error: unsupported_input"},
+    invalid_metadata: {422, "Image error: invalid_metadata"},
+    invalid_image: {422, "Source image could not be read"},
+    encoder_unavailable: @internal_error,
+    processing_failed: @internal_error,
+    fetch_failed: {502, "Source image fetch failed"},
+    busy: {503, "Image optimization queue full"},
+    queue_timeout: {503, "Image optimization queue wait expired"},
+    unavailable: {503, "Image optimization unavailable"},
+    fetch_timeout: {504, "Source image fetch timed out"}
   }
 
   @impl true
@@ -126,31 +137,29 @@ defmodule PhoenixImage.Plug do
       |> put_resp_header("cache-control", cache_control)
       |> send_resp(200, binary)
     else
-      {:error, {:bad_request, reason}} ->
-        send_resp(conn, 400, "Invalid parameters: #{reason}")
-
-      {:error, {:forbidden, reason}} ->
-        send_resp(conn, 403, "Forbidden: #{reason}")
-
-      {:error, reason} when reason in [:busy, :queue_timeout, :unavailable] ->
-        conn
-        |> put_resp_header("retry-after", "1")
-        |> put_resp_header("cache-control", "no-store")
-        |> send_resp(503, unavailable_message(reason))
-
-      {:error, reason} when is_map_key(@protected_errors, reason) ->
-        send_resp(conn, Map.fetch!(@protected_errors, reason), "Image error: #{reason}")
-
-      {:error, reason} when is_binary(reason) ->
-        status = if String.contains?(reason, "status 404"), do: 404, else: 500
-        send_resp(conn, status, "Error: #{reason}")
+      {:error, reason} -> send_error(conn, reason)
     end
     |> halt()
   end
 
-  defp unavailable_message(:busy), do: "Image optimization queue full"
-  defp unavailable_message(:queue_timeout), do: "Image optimization queue wait expired"
-  defp unavailable_message(:unavailable), do: "Image optimization unavailable"
+  defp send_error(conn, {:bad_request, message}),
+    do: send_resp(conn, 400, "Invalid parameters: #{message}")
+
+  defp send_error(conn, {:forbidden, message}),
+    do: send_resp(conn, 403, "Forbidden: #{message}")
+
+  defp send_error(conn, reason) do
+    case Map.get(@error_responses, reason, @internal_error) do
+      {503, body} ->
+        conn
+        |> put_resp_header("retry-after", "1")
+        |> put_resp_header("cache-control", "no-store")
+        |> send_resp(503, body)
+
+      {status, body} ->
+        send_resp(conn, status, body)
+    end
+  end
 
   defp validate_params(conn, %{"src" => source} = params, opts) do
     with {:ok, width} <- parse_dimension("Width (w)", params["w"]),

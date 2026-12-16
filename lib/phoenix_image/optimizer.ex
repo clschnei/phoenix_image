@@ -49,8 +49,7 @@ defmodule PhoenixImage.Optimizer do
 
   @typedoc "Admission, download, validation or image processing failure."
   @type error_reason ::
-          String.t()
-          | :busy
+          :busy
           | :queue_timeout
           | :unavailable
           | {:bad_request, String.t()}
@@ -62,6 +61,9 @@ defmodule PhoenixImage.Optimizer do
           | :not_found
           | :fetch_failed
           | :fetch_timeout
+          | :invalid_image
+          | :encoder_unavailable
+          | :processing_failed
 
   @type result :: {:ok, binary(), String.t(), metadata()} | {:error, error_reason()}
 
@@ -88,14 +90,24 @@ defmodule PhoenixImage.Optimizer do
 
   - `{:ok, binary, mime_type, metadata}` on success, e.g. MIME type
     `"image/webp"` and `%{upscale_skipped: false}`
-  - `{:error, message}` for static fetch errors and image processing failures
+  - `{:error, :not_found}` for upstream HTTP 404
+  - `{:error, :fetch_timeout}` for an upstream fetch timeout
+  - `{:error, :fetch_failed}` for other upstream failures, including non-binary responses
+  - `{:error, :invalid_image}` when the downloaded bytes cannot be opened as an image
+  - `{:error, :encoder_unavailable}` when libvips has no in-memory encoder for the output format
+  - `{:error, :processing_failed}` when resizing or encoding fails
   - `{:error, :busy}` when the waiting queue is full
   - `{:error, :queue_timeout}` when the admission deadline expires before a permit is granted
   - `{:error, :unavailable}` when the controller is unavailable or the job is
     interrupted by a shutdown
 
-  Protected modes also return specific `t:error_reason/0` values for download,
-  input and resource errors. See [troubleshooting](guides/resource-protection.md#troubleshooting).
+  Protected modes also return specific `t:error_reason/0` values for input and
+  resource checks. See [troubleshooting](guides/resource-protection.md#troubleshooting).
+
+  When upgrading from 0.4, replace matches on fetch or processing error strings
+  with matches on the reason atoms above. Use your own messages
+  for display. The success tuple and existing protected and admission reasons
+  are unchanged.
   """
   @spec process(String.t()) :: result()
   @spec process(String.t(), [option()]) :: result()
@@ -152,9 +164,9 @@ defmodule PhoenixImage.Optimizer do
   defp fetch_image(source) do
     case Req.get(source, decode_body: false) do
       {:ok, %{status: 200, body: body}} when is_binary(body) -> {:ok, body}
-      {:ok, %{status: 200}} -> {:error, "Failed to fetch image: expected a binary body"}
-      {:ok, %{status: status}} -> {:error, "Failed to fetch image: status #{status}"}
-      {:error, reason} -> {:error, "Failed to fetch image: #{inspect(reason)}"}
+      {:ok, %{status: 404}} -> {:error, :not_found}
+      {:error, %{reason: :timeout}} -> {:error, :fetch_timeout}
+      _ -> {:error, :fetch_failed}
     end
   end
 
@@ -167,24 +179,33 @@ defmodule PhoenixImage.Optimizer do
     max_upscale_factor = Keyword.get(options, :max_upscale_factor, 2.0)
     suffix = suffix_for(format)
 
-    with {:ok, image} <- Image.from_binary(binary),
+    with {:ok, image} <- decode_image(binary),
          :ok <- verify_source(image, protection),
-         :ok <- check_format_support(suffix),
+         :ok <- check_encoder(suffix),
          {:ok, image, meta} <- resize_image(image, width, height, upscale, max_upscale_factor),
          :ok <- verify_output(image, protection),
          {:ok, processed_binary} <- Image.write(image, :memory, suffix: suffix, quality: quality) do
       {:ok, processed_binary, MIME.type(String.trim_leading(suffix, ".")), meta}
     else
       {:error, reason} = error
-      when reason in [:unsupported_input, :invalid_metadata, :output_limit] ->
+      when reason in [
+             :invalid_image,
+             :unsupported_input,
+             :invalid_metadata,
+             :output_limit,
+             :encoder_unavailable
+           ] ->
         error
 
-      {:error, :unsupported_format} ->
-        {:error,
-         "Unsupported format: #{format}. Your libvips installation might be missing the required encoder (e.g., libwebp, libavif)."}
+      {:error, _} ->
+        {:error, :processing_failed}
+    end
+  end
 
-      {:error, reason} ->
-        {:error, "Image processing failed: #{inspect(reason)}"}
+  defp decode_image(binary) do
+    case Image.from_binary(binary) do
+      {:ok, image} -> {:ok, image}
+      {:error, _} -> {:error, :invalid_image}
     end
   end
 
@@ -203,14 +224,10 @@ defmodule PhoenixImage.Optimizer do
   defp verify_output(image, {_, limits}),
     do: check_output(Image.width(image), Image.height(image), limits)
 
-  defp check_format_support(suffix) do
-    case Vix.Vips.Foreign.get_suffixes() do
-      {:ok, suffixes} ->
-        if suffix in suffixes, do: :ok, else: {:error, :unsupported_format}
-
-      _ ->
-        # If we can't get suffixes, we proceed and let Image.write/3 handle it
-        :ok
+  defp check_encoder(suffix) do
+    case Vix.Vips.Foreign.find_save_buffer(suffix) do
+      {:ok, _} -> :ok
+      {:error, _} -> {:error, :encoder_unavailable}
     end
   end
 

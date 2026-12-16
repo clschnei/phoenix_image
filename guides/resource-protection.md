@@ -132,17 +132,21 @@ output box and memory estimate. A 503 indicates temporary capacity or
 availability problems; increasing the queue only helps with short bursts.
 Use [telemetry](telemetry.md) to identify the affected stage.
 
-| HTTP | Optimizer error reason in protected modes |
-| --- | --- |
-| 400 / 403 | Existing Plug parameter / host checks |
-| 404 | `:not_found` |
-| 413 | `:source_limit`, `:output_limit`, `:memory_limit` |
-| 415 | `:unsupported_input` |
-| 422 | `:invalid_metadata` (inconclusive recognized header or decoder mismatch) |
-| 500 | Image processing error string |
-| 502 | `:fetch_failed` (other upstream errors, including redirects) |
-| 503 | `:busy`, `:queue_timeout`, `:unavailable`; same retry and no-store headers as static |
-| 504 | `:fetch_timeout` |
+| HTTP | Error reason | Modes |
+| --- | --- | --- |
+| 400 / 403 | Parameter / host checks | All |
+| 404 | `:not_found` | All |
+| 413 | `:source_limit`, `:output_limit`, `:memory_limit` | Protected and adaptive |
+| 415 | `:unsupported_input` | Protected and adaptive |
+| 422 | `:invalid_image` (decoder could not open the image) | All |
+| 422 | `:invalid_metadata` (inconclusive recognized header or decoder mismatch) | Protected and adaptive |
+| 500 | `:encoder_unavailable`, `:processing_failed` | All |
+| 502 | `:fetch_failed` (other upstream errors, including rejected redirects) | All |
+| 503 | `:busy`, `:queue_timeout`, `:unavailable`; includes `Retry-After: 1` and `Cache-Control: no-store` | All |
+| 504 | `:fetch_timeout` | All |
+
+Direct callers upgrading from 0.4 should match on `{:error, reason}` using
+the reason atoms above instead of parsing fetch or processing error strings.
 
 ## How adaptive mode adjusts concurrency
 
