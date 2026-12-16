@@ -165,7 +165,8 @@ defmodule PhoenixImage.Optimizer do
   end
 
   defp fetch_image(source) do
-    case Req.get(source, decode_body: false) do
+    case Req.get(source, decode_body: false, redirect: false) do
+      {:ok, %{status: status}} when status in [301, 302, 303, 307, 308] -> {:error, :fetch_failed}
       {:ok, %{status: 200, body: body}} when is_binary(body) -> {:ok, body}
       {:ok, %{status: 404}} -> {:error, :not_found}
       {:error, %{reason: :timeout}} -> {:error, :fetch_timeout}
