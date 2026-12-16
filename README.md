@@ -92,14 +92,17 @@ entirely by CSS, use `fill={true}` instead of both dimensions.
 
 ## Before deploying
 
+- **Resource protection:** Use [`:protected` in production](guides/resource-protection.md#recommended-production-configuration)
+  for per-node input and memory budgets, bounded queues and fetch deadlines.
+  Static mode remains the default. Check that your sources are single-image
+  JPEG, PNG or WebP before switching; AVIF is output only in protected mode.
 - **Remote images:** [Allow the CDN's exact origin in the Plug and its host in the component](guides/remote-images.md).
-  The Plug denies sources by default. If upgrading from Plug `:allowed_hosts`,
+  The Plug denies sources by default and all modes reject upstream redirects.
+  If upgrading from Plug `:allowed_hosts`,
   see the [migration guide](guides/remote-images.md#migrate-plug-configuration).
 - **Caching:** Successful responses default to `public, max-age=31536000, immutable`.
   Use versioned URLs for changing assets. Browsers and CDNs cache the result;
   PhoenixImage doesn't store transformed files.
-- **Concurrency:** By default each BEAM node runs two jobs and queues up to
-  twenty more for up to five seconds. [Choose limits for your deployment](guides/resource-protection.md).
 
 ## Documentation
 
