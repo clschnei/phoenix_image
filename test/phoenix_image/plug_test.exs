@@ -3,6 +3,10 @@ defmodule PhoenixImage.PlugTest do
   import Plug.Conn
   import Plug.Test
 
+  alias PhoenixImage.Plug, as: ImagePlug
+
+  @origin "https://images.example.com"
+
   defmodule MockImageServer do
     use Plug.Router
 
@@ -59,21 +63,26 @@ defmodule PhoenixImage.PlugTest do
     %{port: port, base_url: base_url, image_url: base_url <> "/image.png"}
   end
 
-  defp local_conn(port, params) do
-    %{conn(:get, "/", params) | host: "localhost", scheme: :http, port: port}
+  defp local_conn(params) do
+    conn(:get, "/", params)
   end
 
+  defp optimize(conn, opts \\ []), do: ImagePlug.call(conn, ImagePlug.init(opts))
+
   describe "success transforms contract" do
-    test "resizes with width+height by fitting inside box", %{port: port, image_url: image_url} do
+    test "resizes with width+height by fitting inside box", %{
+      base_url: base_url,
+      image_url: image_url
+    } do
       conn =
-        local_conn(port, %{
+        local_conn(%{
           "src" => image_url,
           "w" => "5",
           "h" => "5",
           "f" => "webp"
         })
 
-      conn = PhoenixImage.Plug.call(conn, [])
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       {:ok, image} = Image.from_binary(conn.resp_body)
@@ -83,10 +92,13 @@ defmodule PhoenixImage.PlugTest do
       assert get_resp_header(conn, "cache-control") == ["public, max-age=31536000, immutable"]
     end
 
-    test "resizes image by width and preserves aspect ratio", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url, "w" => "100"})
+    test "resizes image by width and preserves aspect ratio", %{
+      base_url: base_url,
+      image_url: image_url
+    } do
+      conn = local_conn(%{"src" => image_url, "w" => "100"})
 
-      conn = PhoenixImage.Plug.call(conn, [])
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       {:ok, image} = Image.from_binary(conn.resp_body)
@@ -94,10 +106,13 @@ defmodule PhoenixImage.PlugTest do
       assert Image.height(image) == 50
     end
 
-    test "resizes image by height and preserves aspect ratio", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url, "h" => "20"})
+    test "resizes image by height and preserves aspect ratio", %{
+      base_url: base_url,
+      image_url: image_url
+    } do
+      conn = local_conn(%{"src" => image_url, "h" => "20"})
 
-      conn = PhoenixImage.Plug.call(conn, [])
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       {:ok, image} = Image.from_binary(conn.resp_body)
@@ -106,7 +121,7 @@ defmodule PhoenixImage.PlugTest do
     end
 
     test "serves supported output formats and handles missing encoders", %{
-      port: port,
+      base_url: base_url,
       image_url: image_url
     } do
       expected_media = %{
@@ -118,9 +133,8 @@ defmodule PhoenixImage.PlugTest do
 
       for {format, mime} <- expected_media do
         conn =
-          port
-          |> local_conn(%{"src" => image_url, "f" => Atom.to_string(format)})
-          |> PhoenixImage.Plug.call([])
+          local_conn(%{"src" => image_url, "f" => Atom.to_string(format)})
+          |> optimize(origin: base_url)
 
         case Vix.Vips.Foreign.find_save_buffer(".#{format}") do
           {:ok, _} ->
@@ -137,34 +151,37 @@ defmodule PhoenixImage.PlugTest do
       end
     end
 
-    test "defaults to webp format when f missing", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "defaults to webp format when f missing", %{base_url: base_url, image_url: image_url} do
+      conn = local_conn(%{"src" => image_url})
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       assert media_type(conn) == "image/webp"
     end
 
-    test "treats blank width, height, and quality as omitted", %{port: port, image_url: image_url} do
+    test "treats blank width, height, and quality as omitted", %{
+      base_url: base_url,
+      image_url: image_url
+    } do
       params = %{"src" => image_url, "f" => "webp"}
-      omitted = PhoenixImage.Plug.call(local_conn(port, params), [])
+      omitted = optimize(local_conn(params), origin: base_url)
 
       blank =
-        PhoenixImage.Plug.call(
-          local_conn(port, Map.merge(params, %{"w" => "", "h" => "", "q" => ""})),
-          []
-        )
+        params
+        |> Map.merge(%{"w" => "", "h" => "", "q" => ""})
+        |> local_conn()
+        |> optimize(origin: base_url)
 
       assert blank.status == 200
       assert blank.resp_body == omitted.resp_body
     end
 
     test "does not upscale by default and marks header when skipped", %{
-      port: port,
+      base_url: base_url,
       image_url: image_url
     } do
-      conn = local_conn(port, %{"src" => image_url, "w" => "400"})
-      conn = PhoenixImage.Plug.call(conn, [])
+      conn = local_conn(%{"src" => image_url, "w" => "400"})
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       {:ok, image} = Image.from_binary(conn.resp_body)
@@ -173,15 +190,15 @@ defmodule PhoenixImage.PlugTest do
       assert get_resp_header(conn, "x-phoenix-image-upscale") == ["skipped"]
     end
 
-    test "allows opt-in upscale within 2x cap", %{port: port, image_url: image_url} do
+    test "allows opt-in upscale within 2x cap", %{base_url: base_url, image_url: image_url} do
       conn =
-        local_conn(port, %{
+        local_conn(%{
           "src" => image_url,
           "w" => "300",
           "upscale" => "true"
         })
 
-      conn = PhoenixImage.Plug.call(conn, [])
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       {:ok, image} = Image.from_binary(conn.resp_body)
@@ -191,17 +208,17 @@ defmodule PhoenixImage.PlugTest do
     end
 
     test "clamps opt-in upscale at 2x and marks header when skipped", %{
-      port: port,
+      base_url: base_url,
       image_url: image_url
     } do
       conn =
-        local_conn(port, %{
+        local_conn(%{
           "src" => image_url,
           "w" => "1000",
           "upscale" => "true"
         })
 
-      conn = PhoenixImage.Plug.call(conn, [])
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       {:ok, image} = Image.from_binary(conn.resp_body)
@@ -212,9 +229,12 @@ defmodule PhoenixImage.PlugTest do
   end
 
   describe "route variant policy" do
-    test "allows requested dimensions and leaves omitted dimensions unconstrained", %{port: port} do
+    test "allows requested dimensions and leaves omitted dimensions unconstrained", %{
+      base_url: base_url
+    } do
       opts =
-        PhoenixImage.Plug.init(
+        ImagePlug.init(
+          origin: base_url,
           allowed_widths: [100],
           allowed_heights: [40],
           allowed_qualities: [80],
@@ -228,7 +248,7 @@ defmodule PhoenixImage.PlugTest do
             {%{}, {200, 100}}
           ] do
         conn =
-          PhoenixImage.Plug.call(local_conn(port, Map.put(params, "src", "/image.png")), opts)
+          ImagePlug.call(local_conn(Map.put(params, "src", "/image.png")), opts)
 
         assert conn.status == 200
         assert media_type(conn) == "image/webp"
@@ -237,9 +257,12 @@ defmodule PhoenixImage.PlugTest do
       end
     end
 
-    test "rejects each disallowed value, including omitted or blank defaults", %{port: port} do
+    test "rejects each disallowed value, including omitted or blank defaults", %{
+      base_url: base_url
+    } do
       opts =
-        PhoenixImage.Plug.init(
+        ImagePlug.init(
+          origin: base_url,
           allowed_widths: [100],
           allowed_heights: [40],
           allowed_qualities: [75],
@@ -260,35 +283,40 @@ defmodule PhoenixImage.PlugTest do
         request =
           if is_nil(value), do: Map.delete(params, param), else: Map.put(params, param, value)
 
-        conn = PhoenixImage.Plug.call(local_conn(port, request), opts)
+        conn = ImagePlug.call(local_conn(request), opts)
 
         assert conn.status == 403
         assert conn.resp_body == "Forbidden: #{param} not allowed"
       end
 
-      conn = PhoenixImage.Plug.call(local_conn(port, params), opts)
+      conn = ImagePlug.call(local_conn(params), opts)
       assert conn.status == 200
       assert media_type(conn) == "image/png"
     end
 
-    test "keeps malformed values and out-of-range values on the 400 path", %{port: port} do
-      opts = PhoenixImage.Plug.init(allowed_widths: [], allowed_heights: [], allowed_formats: [])
+    test "keeps malformed values and out-of-range values on the 400 path", %{base_url: base_url} do
+      opts =
+        ImagePlug.init(
+          origin: base_url,
+          allowed_widths: [],
+          allowed_heights: [],
+          allowed_formats: []
+        )
 
       for {param, value} <- [{"w", "8193"}, {"h", "0"}, {"q", "101"}, {"f", ""}] do
         conn =
-          PhoenixImage.Plug.call(local_conn(port, %{"src" => "/image.png", param => value}), opts)
+          ImagePlug.call(local_conn(%{"src" => "/image.png", param => value}), opts)
 
         assert conn.status == 400
       end
     end
 
-    test "an empty dimension allowlist only allows omission", %{port: port} do
-      opts = PhoenixImage.Plug.init(allowed_widths: [])
+    test "an empty dimension allowlist only allows omission", %{base_url: base_url} do
+      opts = ImagePlug.init(origin: base_url, allowed_widths: [])
 
-      assert PhoenixImage.Plug.call(local_conn(port, %{"src" => "/image.png"}), opts).status ==
-               200
+      assert ImagePlug.call(local_conn(%{"src" => "/image.png"}), opts).status == 200
 
-      assert PhoenixImage.Plug.call(local_conn(port, %{"src" => "/image.png", "w" => "1"}), opts).status ==
+      assert ImagePlug.call(local_conn(%{"src" => "/image.png", "w" => "1"}), opts).status ==
                403
     end
 
@@ -301,72 +329,72 @@ defmodule PhoenixImage.PlugTest do
           ],
           value <- values do
         assert_raise ArgumentError, ~r/expected #{inspect(key)} to be a list/, fn ->
-          PhoenixImage.Plug.init([{key, value}])
+          ImagePlug.init([{key, value}])
         end
       end
     end
   end
 
-  describe "validation and host policy contract" do
-    test "returns 400 when src parameter is missing", %{port: port} do
-      conn = local_conn(port, %{})
-      conn = PhoenixImage.Plug.call(conn, [])
+  describe "validation and origin policy contract" do
+    test "returns 400 when src parameter is missing" do
+      conn = local_conn(%{})
+      conn = optimize(conn)
 
       assert conn.status == 400
       assert conn.resp_body =~ "Invalid parameters:"
     end
 
-    test "returns 400 for non-http schemes", %{port: port} do
-      conn = local_conn(port, %{"src" => "ftp://localhost:#{port}/image.png"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "returns 400 for non-http schemes" do
+      conn = local_conn(%{"src" => "ftp://images.example.com/image.png"})
+      conn = optimize(conn)
 
       assert conn.status == 400
       assert conn.resp_body =~ "Invalid parameters:"
     end
 
-    test "returns 400 for invalid width", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url, "w" => "abc"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "returns 400 for invalid width" do
+      conn = local_conn(%{"src" => @origin <> "/image.png", "w" => "abc"})
+      conn = optimize(conn)
 
       assert conn.status == 400
       assert conn.resp_body =~ "Width (w) must be a whole number from 1 to 8192 pixels"
     end
 
-    test "returns 400 for width over max", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url, "w" => "9000"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "returns 400 for width over max" do
+      conn = local_conn(%{"src" => @origin <> "/image.png", "w" => "9000"})
+      conn = optimize(conn)
 
       assert conn.status == 400
       assert conn.resp_body =~ "Width (w) must be a whole number from 1 to 8192 pixels"
     end
 
-    test "returns 400 for quality out of range", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url, "q" => "101"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "returns 400 for quality out of range" do
+      conn = local_conn(%{"src" => @origin <> "/image.png", "q" => "101"})
+      conn = optimize(conn)
 
       assert conn.status == 400
       assert conn.resp_body =~ "Quality (q) must be a whole number from 1 to 100"
     end
 
-    test "returns 400 for unknown format", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url, "f" => "gif"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "returns 400 for unknown format" do
+      conn = local_conn(%{"src" => @origin <> "/image.png", "f" => "gif"})
+      conn = optimize(conn)
 
       assert conn.status == 400
       assert conn.resp_body =~ "Invalid parameters:"
     end
 
-    test "returns 400 for invalid upscale value", %{port: port, image_url: image_url} do
-      conn = local_conn(port, %{"src" => image_url, "upscale" => "yes"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "returns 400 for invalid upscale value" do
+      conn = local_conn(%{"src" => @origin <> "/image.png", "upscale" => "yes"})
+      conn = optimize(conn)
 
       assert conn.status == 400
       assert conn.resp_body =~ "Invalid parameters:"
     end
 
-    test "allows root-relative src on same host", %{port: port} do
-      conn = local_conn(port, %{"src" => "/images/logo.png"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "fetches a root-relative source from the configured origin", %{base_url: base_url} do
+      conn = local_conn(%{"src" => "/images/logo.png"})
+      conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
       {:ok, image} = Image.from_binary(conn.resp_body)
@@ -374,34 +402,64 @@ defmodule PhoenixImage.PlugTest do
       assert media_type(conn) == "image/webp"
     end
 
-    test "returns 403 when host is not same host or allowlisted", %{port: port} do
-      conn = local_conn(port, %{"src" => "http://example.com/image.png"})
-      conn = PhoenixImage.Plug.call(conn, [])
-
-      assert conn.status == 403
-      assert conn.resp_body =~ "Forbidden:"
-    end
-
-    test "allows explicit allowlisted host", %{port: port} do
-      conn = local_conn(port, %{"src" => "http://127.0.0.1:#{port}/image.png"})
-      conn = PhoenixImage.Plug.call(conn, allowed_hosts: ["127.0.0.1"])
+    test "allows an explicit absolute origin without a base origin", %{port: port} do
+      conn = local_conn(%{"src" => "http://127.0.0.1:#{port}/image.png"})
+      conn = optimize(conn, allowed_origins: ["HTTP://127.0.0.1:0#{port}/"])
 
       assert conn.status == 200
       assert media_type(conn) == "image/webp"
     end
   end
 
+  describe "origin configuration" do
+    test "rejects legacy Plug allowed_hosts, including :any and empty lists" do
+      for legacy <- [:any, [], ["localhost"]] do
+        assert_raise ArgumentError, ~r/no longer accepts :allowed_hosts/, fn ->
+          ImagePlug.init(allowed_hosts: legacy)
+        end
+      end
+    end
+
+    test "requires a list of explicit origins in allowed_origins" do
+      for invalid <- [:any, nil, @origin] do
+        assert_raise ArgumentError, ~r/:allowed_origins must be a list/, fn ->
+          ImagePlug.init(allowed_origins: invalid)
+        end
+      end
+    end
+
+    test "validates configured origins at initialization" do
+      for invalid <- [
+            false,
+            "localhost:4001",
+            "//localhost:4001",
+            "ftp://localhost:4001",
+            "http://localhost:",
+            "http://localhost:65536",
+            "http://user@localhost:4001",
+            @origin <> "/images",
+            @origin <> "?",
+            @origin <> "/#preview"
+          ] do
+        assert_raise ArgumentError, ~r/:origin must use HTTP\(S\) origins/, fn ->
+          ImagePlug.init(origin: invalid)
+        end
+
+        assert_raise ArgumentError, ~r/:allowed_origins must use HTTP\(S\) origins/, fn ->
+          ImagePlug.init(allowed_origins: [invalid])
+        end
+      end
+    end
+  end
+
   describe "upstream and options contract" do
     for path <- ~w(/object.json /array.json /malformed.png) do
-      test "returns controlled optimizer and Plug errors for #{path}", %{
-        port: port,
-        base_url: base_url
-      } do
+      test "returns controlled optimizer and Plug errors for #{path}", %{base_url: base_url} do
         source = base_url <> unquote(path)
 
         assert {:error, :invalid_image} = PhoenixImage.Optimizer.process(source)
 
-        conn = PhoenixImage.Plug.call(local_conn(port, %{"src" => source}), [])
+        conn = optimize(local_conn(%{"src" => source}), origin: base_url)
 
         assert %{status: 422, halted: true, resp_body: "Source image could not be read"} = conn
       end
@@ -419,17 +477,17 @@ defmodule PhoenixImage.PlugTest do
       assert {:error, :fetch_failed} = PhoenixImage.Optimizer.process(source)
     end
 
-    test "returns 404 when source image is not found", %{port: port, base_url: base_url} do
-      conn = local_conn(port, %{"src" => base_url <> "/non-existent.png"})
-      conn = PhoenixImage.Plug.call(conn, [])
+    test "returns 404 when source image is not found", %{base_url: base_url} do
+      conn = local_conn(%{"src" => base_url <> "/non-existent.png"})
+      conn = optimize(conn, origin: base_url)
 
       assert %{status: 404, halted: true, resp_body: "Source image not found"} = conn
     end
 
-    test "uses cache-control option override", %{port: port, image_url: image_url} do
+    test "uses cache-control option override", %{base_url: base_url, image_url: image_url} do
       conn =
-        local_conn(port, %{"src" => image_url})
-        |> PhoenixImage.Plug.call(cache_control: "public, max-age=60")
+        local_conn(%{"src" => image_url})
+        |> optimize(origin: base_url, cache_control: "public, max-age=60")
 
       assert conn.status == 200
       assert get_resp_header(conn, "cache-control") == ["public, max-age=60"]

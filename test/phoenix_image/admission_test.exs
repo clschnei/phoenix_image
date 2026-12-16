@@ -11,10 +11,12 @@ defmodule PhoenixImage.AdmissionTest do
   @settings @static_settings ++ [:mode, :input_limits, :fetch, :processing]
 
   defmodule ImagePipeline do
-    use Plug.Builder
+    use Plug.Builder, copy_opts_to_assign: :image_options
 
-    plug(PhoenixImage.Plug)
+    plug(:optimize_image)
     plug(:downstream)
+
+    defp optimize_image(conn, _opts), do: PhoenixImage.Plug.call(conn, conn.assigns.image_options)
 
     defp downstream(conn, _opts), do: put_private(conn, :downstream_ran, true)
   end
@@ -143,9 +145,14 @@ defmodule PhoenixImage.AdmissionTest do
           "http://#{host}:#{port}abc/image.png",
           "http://#{host}:#{port}:80/image.png",
           "https://cdn.example.com:abc/image.png",
-          "//#{host}:#{port}abc/image.png"
+          "//#{host}:#{port}abc/image.png",
+          "//#{host}:#{port}/image.png",
+          "///image.png",
+          "/\\#{host}:#{port}/image.png",
+          "image.png",
+          "?src=/image.png"
         ] do
-      assert plug(source, "").status == 400, "expected HTTP 400 for #{source}"
+      assert plug_source(source, origin: url).status == 400, "expected HTTP 400 for #{source}"
     end
 
     refute_received {:system_input, ^controller, _}
@@ -158,32 +165,83 @@ defmodule PhoenixImage.AdmissionTest do
     assert_receive {:upstream, "/image.png", _}, @timeout
 
     %{host: host, port: port} = URI.parse(url)
-    assert plug("HTTP://#{host}:000#{port}", "/another.png?label=a@b").status == 200
-    assert_receive {:upstream, "/another.png", _}, @timeout
 
-    assert plug("//#{host}:#{port}", "/scheme-relative.png").status == 200
-    assert_receive {:upstream, "/scheme-relative.png", _}, @timeout
+    assert plug_source("HTTP://#{host}:000#{port}/another.png?label=a@b", origin: url).status ==
+             200
+
+    assert_receive {:upstream, "/another.png", _}, @timeout
+  end
+
+  @tag :source_authority
+  test "denies unconfigured origins before admission even with matching request metadata", %{
+    url: url
+  } do
+    %{host: host, port: port} = URI.parse(url)
+    controller = Process.whereis(Admission)
+    observe_messages(controller)
+
+    for {source, opts} <- [
+          {"/image.png", []},
+          {"/image.png", [allowed_origins: [url]]},
+          {url <> "/image.png", []},
+          {"https://#{host}:#{port}/image.png", [origin: url]},
+          {"http://#{host}/image.png", [origin: url]},
+          {"http://localhost:#{port}/image.png", [origin: url]}
+        ] do
+      request =
+        conn(:get, url <> "/images/optimize", %{"src" => source})
+        |> put_req_header("forwarded", "host=#{host}:#{port};proto=http")
+        |> put_req_header("x-forwarded-host", host)
+        |> put_req_header("x-forwarded-proto", "http")
+        |> put_req_header("x-forwarded-port", to_string(port))
+
+      request = %{request | req_headers: [{"host", "#{host}:#{port}"} | request.req_headers]}
+
+      assert %{status: 403} = PhoenixImage.Plug.call(request, PhoenixImage.Plug.init(opts))
+    end
+
+    refute_received {:system_input, ^controller, _}
+    refute_received {:upstream, _, _}
   end
 
   @tag :source_authority
   @tag start_app: false
-  test "accepts valid default and explicit ports before applying host policy" do
-    for authority <- ["127.0.0.1", "127.0.0.1:80", "127.0.0.1:1", "127.0.0.1:65535"] do
-      assert plug("http://#{authority}").status == 503
+  test "compares normalized scheme, host and effective port" do
+    opts = [
+      origin: "http://127.0.0.1:80",
+      allowed_origins: [
+        "https://local.example",
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:65535",
+        "http://[::1]:80"
+      ]
+    ]
+
+    for source <- [
+          "http://127.0.0.1",
+          "http://127.0.0.1:80",
+          "http://127.0.0.1:1",
+          "http://127.0.0.1:65535",
+          "HTTPS://LOCAL.EXAMPLE:443",
+          "https://local.example",
+          "http://[0:0:0:0:0:0:0:1]"
+        ] do
+      assert plug_source(source, opts).status == 503
     end
 
     for source <- [
           "https://127.0.0.1",
-          "https://127.0.0.1:443"
+          "http://local.example:443",
+          "https://local.example:80",
+          "https://local.example.",
+          "https://other.local.example",
+          "http://[::1]:81",
+          "http://localhost",
+          "http://image_store"
         ] do
-      assert plug(source).status == 503
+      assert plug_source(source, opts).status == 403
     end
 
-    assert plug("https://cdn.example.com:443").status == 403
-    assert plug("https://cdn.example.com.").status == 403
-    assert plug("http://localhost").status == 403
-    assert plug("http://image_store").status == 403
-    assert plug("http://[::1]:80").status == 403
     refute_received {:upstream, _, _}
   end
 
@@ -195,16 +253,16 @@ defmodule PhoenixImage.AdmissionTest do
 
     malformed =
       conn(:get, "/", %{"src" => "/image.png", "w" => "abc"})
-      |> ImagePipeline.call([])
+      |> ImagePipeline.call(PhoenixImage.Plug.init(origin: url))
 
     assert %{status: 400, halted: true, resp_body: "Invalid parameters: Width (w)" <> _} =
              malformed
 
     denied =
       conn(:get, "/", %{"src" => "https://example.org/image.png"})
-      |> ImagePipeline.call([])
+      |> ImagePipeline.call(PhoenixImage.Plug.init(origin: url))
 
-    assert %{status: 403, halted: true, resp_body: "Forbidden: src host not allowed"} = denied
+    assert %{status: 403, halted: true, resp_body: "Forbidden: src origin not allowed"} = denied
 
     missing = plug(url, "/missing")
 
@@ -217,17 +275,19 @@ defmodule PhoenixImage.AdmissionTest do
 
   @tag start_app: false
   test "denies disallowed variants before admission or fetching", %{url: url} do
-    conn = %{conn(:get, "/", %{"src" => url <> "/denied", "w" => "9"}) | host: "127.0.0.1"}
-    opts = PhoenixImage.Plug.init(allowed_widths: [8])
+    conn = conn(:get, "/", %{"src" => url <> "/denied", "w" => "9"})
+    opts = PhoenixImage.Plug.init(origin: url, allowed_widths: [8])
 
-    assert PhoenixImage.Plug.call(conn, opts).status == 403
+    assert %{status: 403, resp_body: "Forbidden: w not allowed"} =
+             PhoenixImage.Plug.call(conn, opts)
+
     refute_received {:upstream, "/denied", _}
   end
 
   @tag settings: [mode: :protected, input_limits: [max_output_dimension: 8]]
   test "allowed variants still respect protected output limits", %{url: url} do
-    conn = %{conn(:get, "/", %{"src" => url <> "/allowed", "w" => "9"}) | host: "127.0.0.1"}
-    opts = PhoenixImage.Plug.init(allowed_widths: [9])
+    conn = conn(:get, "/", %{"src" => url <> "/allowed", "w" => "9"})
+    opts = PhoenixImage.Plug.init(origin: url, allowed_widths: [9])
 
     assert PhoenixImage.Plug.call(conn, opts).status == 413
     refute_received {:upstream, "/allowed", _}
@@ -888,8 +948,12 @@ defmodule PhoenixImage.AdmissionTest do
   defp optimize(source), do: Optimizer.process(source, format: :png)
 
   defp plug(url, path \\ "/next", format \\ "png") do
-    %{conn(:get, "/", %{"src" => url <> path, "f" => format}) | host: "127.0.0.1"}
-    |> ImagePipeline.call([])
+    plug_source(url <> path, [origin: url], format)
+  end
+
+  defp plug_source(source, opts, format \\ "png") do
+    conn(:get, "/", %{"src" => source, "f" => format})
+    |> ImagePipeline.call(PhoenixImage.Plug.init(opts))
   end
 
   defp assert_503(conn, body) do

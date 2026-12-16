@@ -24,7 +24,8 @@ defmodule DemoWeb.Router do
     pipe_through :browser
 
     get "/images/optimize", Elixir.PhoenixImage.Plug,
-      allowed_hosts: Application.compile_env(:demo, :optimizer_allowed_hosts, [])
+      origin: Application.compile_env(:demo, :optimizer_origin),
+      allowed_origins: Application.compile_env(:demo, :optimizer_allowed_origins, [])
   end
 
   # Other scopes may use custom stacks.

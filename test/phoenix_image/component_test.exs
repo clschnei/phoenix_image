@@ -150,8 +150,7 @@ defmodule PhoenixImage.ComponentTest do
     %URI{path: path, query: query} = URI.parse(url)
     params = URI.decode_query(query || "")
 
-    conn = %{conn(:get, path, params) | host: "localhost", scheme: :http, port: port}
-
-    PhoenixImage.Plug.call(conn, allowed_hosts: ["localhost"])
+    conn(:get, path, params)
+    |> PhoenixImage.Plug.call(PhoenixImage.Plug.init(origin: "http://localhost:#{port}"))
   end
 end
