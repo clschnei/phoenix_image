@@ -2,6 +2,16 @@ defmodule PhoenixImage.Admission do
   @moduledoc false
   use GenServer, shutdown: :infinity
 
+  @job_error_reasons [
+    :unavailable,
+    :not_found,
+    :fetch_timeout,
+    :fetch_failed,
+    :invalid_image,
+    :encoder_unavailable,
+    :processing_failed
+  ]
+
   defstruct [:max_concurrent_jobs, :max_queued_jobs, :queue_timeout, jobs: %{}, waiting: []]
 
   def start_link(settings) do
@@ -47,15 +57,17 @@ defmodule PhoenixImage.Admission do
 
     cond do
       deadline <= now() ->
+        emit_rejection(:queue_timeout)
         {:reply, {:error, :queue_timeout}, state}
 
       not Process.alive?(owner) ->
         {:noreply, state}
 
       map_size(state.jobs) < state.max_concurrent_jobs ->
-        {:noreply, start_job(Process.monitor(owner), from, job, state)}
+        {:noreply, start_job(Process.monitor(owner), from, job, entered_at, state)}
 
       length(state.waiting) >= state.max_queued_jobs ->
+        emit_rejection(:busy)
         {:reply, {:error, :busy}, state}
 
       true ->
@@ -65,8 +77,9 @@ defmodule PhoenixImage.Admission do
     end
   end
 
-  defp start_job(permit, {owner, _tag} = from, job, state) do
+  defp start_job(permit, {owner, _tag} = from, job, entered_at, state) do
     controller = self()
+    wait_ms = now() - entered_at
 
     {:ok, worker} =
       Task.Supervisor.start_child(
@@ -74,20 +87,25 @@ defmodule PhoenixImage.Admission do
         fn ->
           receive do
             ^permit ->
-              if Process.alive?(owner), do: send(controller, {:finished, permit, execute(job)})
+              if Process.alive?(owner) do
+                started_at = now()
+                result = execute(job)
+                send(controller, {:finished, permit, result, now() - started_at})
+              end
           end
         end,
         shutdown: :brutal_kill
       )
 
     worker_ref = :erlang.monitor(:process, worker, [{:tag, {:worker_down, permit}}])
+    emit(:admit, %{wait_ms: wait_ms, estimated_bytes: 0})
     send(worker, permit)
     %{state | jobs: Map.put(state.jobs, permit, {from, worker, worker_ref})}
   end
 
   @impl true
-  def handle_info({:finished, permit, result}, state) do
-    {:noreply, finish(permit, result, state)}
+  def handle_info({:finished, permit, result, duration_ms}, state) do
+    {:noreply, finish(permit, result, duration_ms, state)}
   end
 
   def handle_info(
@@ -96,7 +114,7 @@ defmodule PhoenixImage.Admission do
       ) do
     case state.jobs do
       %{^permit => {_from, ^worker, ^ref}} ->
-        {:noreply, finish(permit, worker_error(reason), state)}
+        {:noreply, finish(permit, worker_error(reason), nil, state)}
 
       %{} ->
         {:noreply, state}
@@ -165,7 +183,7 @@ defmodule PhoenixImage.Admission do
 
   defp worker_error(_reason), do: {:error, :unavailable}
 
-  defp finish(permit, result, state) do
+  defp finish(permit, result, duration_ms, state) do
     case Map.pop(state.jobs, permit) do
       {nil, _jobs} ->
         state
@@ -173,6 +191,7 @@ defmodule PhoenixImage.Admission do
       {{from, _worker, worker_ref}, remaining} ->
         Process.demonitor(permit, [:flush])
         Process.demonitor(worker_ref, [:flush])
+        emit_result(result, duration_ms)
         GenServer.reply(from, result)
         advance(%{state | jobs: remaining})
     end
@@ -187,12 +206,12 @@ defmodule PhoenixImage.Admission do
 
   defp admit_waiters(%{waiting: [waiter | rest]} = state)
        when map_size(state.jobs) < state.max_concurrent_jobs do
-    {permit, from, job, _deadline, timer} = waiter
+    {permit, from, job, deadline, timer} = waiter
     state = %{state | waiting: rest}
 
     if keep_waiting?(waiter) do
       Process.cancel_timer(timer)
-      admit_waiters(start_job(permit, from, job, state))
+      admit_waiters(start_job(permit, from, job, deadline - state.queue_timeout, state))
     else
       admit_waiters(state)
     end
@@ -205,6 +224,7 @@ defmodule PhoenixImage.Admission do
       deadline <= now() ->
         Process.cancel_timer(timer)
         Process.demonitor(permit, [:flush])
+        emit_rejection(:queue_timeout)
         GenServer.reply(from, {:error, :queue_timeout})
         false
 
@@ -225,6 +245,25 @@ defmodule PhoenixImage.Admission do
   end
 
   defp now, do: System.monotonic_time(:millisecond)
+
+  defp emit_result({:ok, _, _, _}, duration_ms), do: emit(:complete, %{duration_ms: duration_ms})
+
+  defp emit_result({:error, reason}, _) when reason in @job_error_reasons,
+    do: emit_rejection(reason)
+
+  defp emit_result({:error, _}, _), do: emit_rejection(:processing_failed)
+  defp emit_result({:raised, _, _, _}, _), do: emit_rejection(:processing_failed)
+  defp emit_result(_, _), do: :ok
+
+  defp emit_rejection(reason), do: emit(:reject, %{count: 1}, %{reason: reason})
+
+  defp emit(event, measurements, metadata \\ %{}) do
+    :telemetry.execute(
+      [:phoenix_image, event],
+      measurements,
+      Map.merge(metadata, %{mode: :static, stage: :pipeline})
+    )
+  end
 
   defp execute(job) do
     job.()

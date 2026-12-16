@@ -603,6 +603,39 @@ defmodule PhoenixImage.AdmissionTest do
 
   def forward(_, measurements, _, pid), do: send(pid, measurements)
 
+  defp observe_job_events do
+    id = make_ref()
+    events = Enum.map([:admit, :complete, :reject], &[:phoenix_image, &1])
+    :ok = :telemetry.attach_many(id, events, &__MODULE__.forward_job_event/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  def forward_job_event([:phoenix_image, event], measurements, metadata, pid) do
+    send(pid, {:job_event, event, measurements, metadata})
+  end
+
+  defp assert_static_admit do
+    assert_receive {:job_event, :admit, measurements, meta}, @timeout
+    assert meta == %{mode: :static, stage: :pipeline}
+    assert %{wait_ms: wait_ms, estimated_bytes: 0} = measurements
+    assert map_size(measurements) == 2
+    assert is_integer(wait_ms) and wait_ms >= 0
+  end
+
+  defp assert_static_complete do
+    assert_received {:job_event, :complete, measurements, meta}
+    assert meta == %{mode: :static, stage: :pipeline}
+    assert %{duration_ms: duration_ms} = measurements
+    assert map_size(measurements) == 1
+    assert is_integer(duration_ms) and duration_ms >= 0
+  end
+
+  defp assert_static_reject(reason) do
+    assert_received {:job_event, :reject, measurements, meta}
+    assert measurements == %{count: 1}
+    assert meta == %{mode: :static, stage: :pipeline, reason: reason}
+  end
+
   defp hold_processing(estimate) do
     parent = self()
 
@@ -670,26 +703,39 @@ defmodule PhoenixImage.AdmissionTest do
 
   @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 0]
   test "zero queue capacity rejects immediately when the sole permit is in use", %{url: url} do
+    observe_job_events()
     task = Task.async(fn -> optimize(url <> "/hold") end)
     assert_receive {:upstream, "/hold", upstream}, @timeout
+    assert_static_admit()
 
     assert_503(plug(url), "Image optimization queue full")
+    assert_static_reject(:busy)
+    refute_received {:job_event, _, _, _}
     refute_received {:upstream, "/next", _}
 
     send(upstream, :respond)
     assert {:ok, _, "image/png", _} = Task.await(task)
+    assert_static_complete()
     assert %{status: 200, halted: true} = plug(url)
     assert_receive {:upstream, "/next", _}, @timeout
+    assert_static_admit()
+    assert_static_complete()
+    refute_received {:job_event, _, _, _}
   end
 
   @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 1, queue_timeout: 300]
   test "queue expiry returns a controlled error, halts the Plug, and frees the queue position",
        %{url: url} do
+    observe_job_events()
     active = Task.async(fn -> optimize(url <> "/hold") end)
     assert_receive {:upstream, "/hold", upstream}, @timeout
+    assert_static_admit()
 
     assert {:error, :queue_timeout} = optimize(url <> "/expired")
+    assert_static_reject(:queue_timeout)
     assert_503(plug(url, "/expired-plug"), "Image optimization queue wait expired")
+    assert_static_reject(:queue_timeout)
+    refute_received {:job_event, _, _, _}
     assert %{queue_timeout: 300, waiting: []} = :sys.get_state(Admission)
 
     send(upstream, :respond)
@@ -702,10 +748,12 @@ defmodule PhoenixImage.AdmissionTest do
 
   @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 1]
   test "release skips an elapsed deadline before its timer is delivered", %{url: url} do
+    observe_job_events()
     controller = Process.whereis(Admission)
     observe_messages(controller)
     active = Task.async(fn -> optimize(url <> "/hold") end)
     assert_receive {:upstream, "/hold", upstream}, @timeout
+    assert_static_admit()
     expired = Task.async(fn -> optimize(url <> "/expired") end)
     {permit, from, job, _deadline, timer} = assert_waiting(controller, expired.pid)
 
@@ -716,7 +764,9 @@ defmodule PhoenixImage.AdmissionTest do
 
     send(upstream, :respond)
     assert {:ok, _, "image/png", _} = Task.await(active)
+    assert_static_complete()
     assert {:error, :queue_timeout} = Task.await(expired)
+    assert_static_reject(:queue_timeout)
     assert %{waiting: []} = :sys.get_state(controller)
 
     # Simulate a request that already spent its entire budget in the mailbox.
@@ -728,6 +778,8 @@ defmodule PhoenixImage.AdmissionTest do
                {:run, fn -> flunk("expired work started") end, entered_at}
              )
 
+    assert_static_reject(:queue_timeout)
+    refute_received {:job_event, _, _, _}
     assert {:ok, _, "image/png", _} = optimize(url <> "/next")
     refute_received {:upstream, "/expired", _}
   end
@@ -758,18 +810,28 @@ defmodule PhoenixImage.AdmissionTest do
 
   @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 0]
   test "fetch errors, decode errors, and exceptions release the permit", %{url: url} do
+    observe_job_events()
     controller = Process.whereis(Admission)
 
     assert {:error, :not_found} = optimize(url <> "/missing")
+    assert_static_admit()
+    assert_static_reject(:not_found)
     assert {:error, :invalid_image} = optimize(url <> "/invalid")
+    assert_static_admit()
+    assert_static_reject(:invalid_image)
 
     source =
       Req.new(url: url)
       |> Req.Request.prepend_request_steps(fail: fn _request -> raise "execution failed" end)
 
     assert_raise RuntimeError, "execution failed", fn -> optimize(source) end
+    assert_static_admit()
+    assert_static_reject(:processing_failed)
 
     assert {:ok, _, "image/png", _} = optimize(url <> "/next")
+    assert_static_admit()
+    assert_static_complete()
+    refute_received {:job_event, _, _, _}
     assert Process.whereis(Admission) == controller
   end
 
@@ -805,7 +867,7 @@ defmodule PhoenixImage.AdmissionTest do
 
     send(controller, worker_down)
     send(controller, {:DOWN, permit, :process, owner, :killed})
-    send(controller, {:finished, permit, {:error, "late completion"}})
+    send(controller, {:finished, permit, {:error, "late completion"}, 0})
     assert {:error, :busy} = optimize(url <> "/next")
     refute_received {:upstream, "/next", _}
 
