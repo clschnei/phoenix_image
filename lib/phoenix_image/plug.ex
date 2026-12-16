@@ -57,6 +57,8 @@ defmodule PhoenixImage.Plug do
   @default_cache_control "public, max-age=31536000, immutable"
   @max_upscale_factor 2.0
   @max_dimension 8192
+  @source_authority ~r/\A(?:https?:)?\/\/([^\/?#]*)/i
+  @host_and_port ~r/\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?\z/
   @protected_errors %{
     source_limit: 413,
     output_limit: 413,
@@ -182,24 +184,66 @@ defmodule PhoenixImage.Plug do
   end
 
   defp normalize_source(source, conn, opts) when is_binary(source) do
-    uri = URI.parse(source)
+    case Regex.run(@source_authority, source, capture: :all_but_first) do
+      [authority] ->
+        # URI.parse/1 can discard malformed ports and silently use the default.
+        with :ok <- validate_source_authority(authority) do
+          uri = URI.parse(source)
+          uri = if uri.scheme, do: uri, else: URI.merge(base_url(conn), uri)
+          validate_allowed_host(uri, conn, opts)
+        end
 
-    cond do
-      uri.scheme in ["http", "https"] ->
-        validate_allowed_host(uri, conn, opts)
-
-      String.starts_with?(source, "/") ->
-        base = base_url(conn)
-        resolved = URI.merge(base, source)
-        validate_allowed_host(resolved, conn, opts)
-
-      true ->
-        {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
+      nil ->
+        normalize_relative_source(source, conn, opts)
     end
   end
 
   defp normalize_source(_source, _conn, _opts),
     do: {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
+
+  defp normalize_relative_source("/" <> _ = source, conn, opts) do
+    base_url(conn)
+    |> URI.merge(source)
+    |> validate_allowed_host(conn, opts)
+  end
+
+  defp normalize_relative_source(_source, _conn, _opts),
+    do: {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
+
+  defp validate_source_authority(authority) do
+    cond do
+      String.contains?(authority, "@") ->
+        {:error, {:bad_request, "src must not include userinfo"}}
+
+      valid_source_authority?(Regex.run(@host_and_port, authority, capture: :all_but_first)) ->
+        :ok
+
+      true ->
+        {:error, {:bad_request, "src must include a valid host and, if specified, a valid port"}}
+    end
+  end
+
+  defp valid_source_authority?([host]), do: valid_source_host?(host)
+
+  defp valid_source_authority?([host, port]) do
+    port = String.trim_leading(port, "0")
+
+    with true <- byte_size(port) in 1..5,
+         {number, ""} when number in 1..65_535 <- Integer.parse(port) do
+      valid_source_host?(host)
+    else
+      _ -> false
+    end
+  end
+
+  defp valid_source_authority?(nil), do: false
+
+  defp valid_source_host?("[" <> literal) do
+    address = literal |> String.trim_trailing("]") |> String.to_charlist()
+    match?({:ok, _}, :inet.parse_ipv6strict_address(address))
+  end
+
+  defp valid_source_host?(_host), do: true
 
   defp validate_allowed_host(%URI{host: nil}, _conn, _opts),
     do: {:error, {:bad_request, "src must include a host"}}
