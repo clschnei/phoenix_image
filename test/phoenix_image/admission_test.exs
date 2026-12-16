@@ -10,6 +10,15 @@ defmodule PhoenixImage.AdmissionTest do
   @static_settings [:max_concurrent_jobs, :max_queued_jobs, :queue_timeout]
   @settings @static_settings ++ [:mode, :input_limits, :fetch, :processing]
 
+  defmodule ImagePipeline do
+    use Plug.Builder
+
+    plug(PhoenixImage.Plug)
+    plug(:downstream)
+
+    defp downstream(conn, _opts), do: put_private(conn, :downstream_ran, true)
+  end
+
   defmodule Upstream do
     import Plug.Conn
 
@@ -82,13 +91,44 @@ defmodule PhoenixImage.AdmissionTest do
              :sys.get_state(Admission)
   end
 
+  test "success and handled errors stop the image pipeline", %{url: url} do
+    success = plug(url)
+    assert %{status: 200, halted: true, resp_body: <<137, "PNG", _::binary>>} = success
+    assert ["image/png" <> _] = get_resp_header(success, "content-type")
+    assert get_resp_header(success, "cache-control") == ["public, max-age=31536000, immutable"]
+
+    malformed =
+      conn(:get, "/", %{"src" => "/image.png", "w" => "abc"})
+      |> ImagePipeline.call([])
+
+    assert %{status: 400, halted: true, resp_body: "Invalid parameters: Width (w)" <> _} =
+             malformed
+
+    denied =
+      conn(:get, "/", %{"src" => "https://example.org/image.png"})
+      |> ImagePipeline.call([])
+
+    assert %{status: 403, halted: true, resp_body: "Forbidden: src host not allowed"} = denied
+
+    missing = plug(url, "/missing")
+
+    assert %{status: 404, halted: true, resp_body: "Error: Failed to fetch image: status 404"} =
+             missing
+
+    for response <- [success, malformed, denied, missing] do
+      refute response.private[:downstream_ran]
+    end
+  end
+
   @tag settings: [
          mode: :protected,
          input_limits: [max_bytes: 4096, max_output_dimension: 8, fetch_timeout: 250]
        ]
   test "protected HTTP results, streaming, deadlines and recovery", %{url: url} do
     assert plug(url, "/missing").status == 404
-    assert plug(url, "/invalid").status == 415
+    invalid = plug(url, "/invalid")
+    assert %{status: 415, halted: true, resp_body: "Image error: unsupported_input"} = invalid
+    refute invalid.private[:downstream_ran]
     assert plug(url, "/chunks").status == 413
     assert plug(url, "/hold/deadline").status == 504
     assert_receive {:upstream, "/hold/deadline", upstream}
@@ -347,7 +387,7 @@ defmodule PhoenixImage.AdmissionTest do
     assert_receive {:upstream, "/hold/fifth", fifth_upstream}, @timeout
 
     send(fourth_upstream, :respond)
-    assert %{status: 200, halted: false} = Task.await(fourth)
+    assert %{status: 200, halted: true} = Task.await(fourth)
     send(fifth_upstream, :respond)
     assert {:ok, _, "image/png", _} = Task.await(fifth)
     refute_received {:upstream, "/rejected", _}
@@ -364,7 +404,7 @@ defmodule PhoenixImage.AdmissionTest do
 
     send(upstream, :respond)
     assert {:ok, _, "image/png", _} = Task.await(task)
-    assert %{status: 200, halted: false} = plug(url)
+    assert %{status: 200, halted: true} = plug(url)
     assert_receive {:upstream, "/next", _}, @timeout
   end
 
@@ -635,11 +675,12 @@ defmodule PhoenixImage.AdmissionTest do
 
   defp plug(url, path \\ "/next") do
     %{conn(:get, "/", %{"src" => url <> path, "f" => "png"}) | host: "127.0.0.1"}
-    |> PhoenixImage.Plug.call([])
+    |> ImagePipeline.call([])
   end
 
   defp assert_503(conn, body) do
     assert %{status: 503, halted: true, resp_body: ^body} = conn
+    refute conn.private[:downstream_ran]
     assert get_resp_header(conn, "retry-after") == ["1"]
     assert get_resp_header(conn, "cache-control") == ["no-store"]
   end
