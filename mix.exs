@@ -42,7 +42,7 @@ defmodule PhoenixImage.MixProject do
       {:plug, ">= 1.20.5 and < 2.0.0"},
       {:phoenix_live_view, "~> 1.0.22 or ~> 1.1.36 or >= 1.2.17 and < 2.0.0", optional: true},
       {:req, "~> 0.7.4"},
-      {:finch, "~> 0.23"},
+      {:finch, "~> 0.24"},
       # Finch accepts older Mint releases; 1.12.1 includes the TLS fix and trust-store follow-up.
       {:mint, ">= 1.12.1 and < 2.0.0"},
       {:telemetry, "~> 1.0"},

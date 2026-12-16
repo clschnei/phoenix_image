@@ -31,7 +31,7 @@ Add this dependency to `deps/0` in `mix.exs`, then run `mix deps.get`:
 ```
 
 The package requires Elixir 1.17 or later, Erlang/OTP 27 or later, and Plug
-`~> 1.19`. Use an [Elixir and OTP pairing supported by Elixir](https://hexdocs.pm/elixir/compatibility-and-deprecations.html#between-elixir-and-erlang-otp).
+`>= 1.20.5 and < 2.0.0`. Use an [Elixir and OTP pairing supported by Elixir](https://hexdocs.pm/elixir/compatibility-and-deprecations.html#between-elixir-and-erlang-otp).
 For the HEEx component, also add `{:phoenix_live_view, "~> 1.0"}` if your app
 doesn't already include it.
 
