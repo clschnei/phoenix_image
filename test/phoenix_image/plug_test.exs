@@ -197,6 +197,102 @@ defmodule PhoenixImage.PlugTest do
     end
   end
 
+  describe "route variant policy" do
+    test "allows requested dimensions and leaves omitted dimensions unconstrained", %{port: port} do
+      opts =
+        PhoenixImage.Plug.init(
+          allowed_widths: [100],
+          allowed_heights: [40],
+          allowed_qualities: [80],
+          allowed_formats: [:webp]
+        )
+
+      for {params, expected_size} <- [
+            {%{"w" => "100", "h" => "40"}, {80, 40}},
+            {%{"w" => "100", "h" => "", "q" => ""}, {100, 50}},
+            {%{"h" => "40", "q" => "80", "f" => "webp"}, {80, 40}},
+            {%{}, {200, 100}}
+          ] do
+        conn =
+          PhoenixImage.Plug.call(local_conn(port, Map.put(params, "src", "/image.png")), opts)
+
+        assert conn.status == 200
+        assert media_type(conn) == "image/webp"
+        assert {:ok, image} = Image.from_binary(conn.resp_body)
+        assert {Image.width(image), Image.height(image)} == expected_size
+      end
+    end
+
+    test "rejects each disallowed value, including omitted or blank defaults", %{port: port} do
+      opts =
+        PhoenixImage.Plug.init(
+          allowed_widths: [100],
+          allowed_heights: [40],
+          allowed_qualities: [75],
+          allowed_formats: [:png]
+        )
+
+      params = %{"src" => "/image.png", "w" => "100", "h" => "40", "q" => "75", "f" => "png"}
+
+      for {param, value} <- [
+            {"w", "101"},
+            {"h", "41"},
+            {"q", "80"},
+            {"q", nil},
+            {"q", ""},
+            {"f", "webp"},
+            {"f", nil}
+          ] do
+        request =
+          if is_nil(value), do: Map.delete(params, param), else: Map.put(params, param, value)
+
+        conn = PhoenixImage.Plug.call(local_conn(port, request), opts)
+
+        assert conn.status == 403
+        assert conn.resp_body == "Forbidden: #{param} not allowed"
+      end
+
+      conn = PhoenixImage.Plug.call(local_conn(port, params), opts)
+      assert conn.status == 200
+      assert media_type(conn) == "image/png"
+    end
+
+    test "keeps malformed values and out-of-range values on the 400 path", %{port: port} do
+      opts = PhoenixImage.Plug.init(allowed_widths: [], allowed_heights: [], allowed_formats: [])
+
+      for {param, value} <- [{"w", "8193"}, {"h", "0"}, {"q", "101"}, {"f", ""}] do
+        conn =
+          PhoenixImage.Plug.call(local_conn(port, %{"src" => "/image.png", param => value}), opts)
+
+        assert conn.status == 400
+      end
+    end
+
+    test "an empty dimension allowlist only allows omission", %{port: port} do
+      opts = PhoenixImage.Plug.init(allowed_widths: [])
+
+      assert PhoenixImage.Plug.call(local_conn(port, %{"src" => "/image.png"}), opts).status ==
+               200
+
+      assert PhoenixImage.Plug.call(local_conn(port, %{"src" => "/image.png", "w" => "1"}), opts).status ==
+               403
+    end
+
+    test "raises for invalid allowlist configuration" do
+      for {key, values} <- [
+            allowed_widths: [nil, 100, [0], [1.0], [8193], [100 | 40]],
+            allowed_heights: [1..100, ["100"], [8193]],
+            allowed_qualities: [:any, [0], [101]],
+            allowed_formats: [:webp, ["webp"], [:gif]]
+          ],
+          value <- values do
+        assert_raise ArgumentError, ~r/expected #{inspect(key)} to be a list/, fn ->
+          PhoenixImage.Plug.init([{key, value}])
+        end
+      end
+    end
+  end
+
   describe "validation and host policy contract" do
     test "returns 400 when src parameter is missing", %{port: port} do
       conn = local_conn(port, %{})

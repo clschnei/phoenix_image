@@ -18,6 +18,14 @@ defmodule PhoenixImage.Plug do
   - `:allowed_hosts` - list of additional hosts allowed for absolute `src`
     values (default `[]`). Same-host requests are always allowed. `:any`
     permits arbitrary hosts and is unsuitable for public endpoints.
+  - `:allowed_widths`, `:allowed_heights` - lists of allowed requested dimensions
+    in pixels (integers from 1 to 8192).
+  - `:allowed_qualities` - list of allowed output qualities (integers from 1 to 100).
+  - `:allowed_formats` - list of allowed output format atoms (`:webp`, `:avif`, `:jpg`, `:png`).
+
+  Omit an allowlist option to leave that parameter unrestricted by the route.
+  An empty list allows no values for that parameter. Invalid lists or entries
+  raise `ArgumentError` at Plug initialization.
 
   ## Query Params
 
@@ -36,6 +44,11 @@ defmodule PhoenixImage.Plug do
   box at 300×200. Enlargement is disabled unless `upscale=true`, then capped
   at twice the original size. Protected modes may impose smaller limits.
 
+  Width and height allowlists only check requested dimensions. An omitted
+  or blank dimension stays omitted, and the derived output size is not
+  checked against the route's allowlists. Omitted or blank `q` is checked as
+  `80`, and omitted `f` is checked as `webp`. Blank `f` is invalid.
+
   ## Responses
 
   This Plug sends the response and halts the connection on success and on
@@ -44,7 +57,7 @@ defmodule PhoenixImage.Plug do
   - `200` with optimized binary body, output `Content-Type` and `Cache-Control`.
     May include `x-phoenix-image-upscale: skipped` when enlargement was clamped.
   - `400` invalid parameters.
-  - `403` disallowed source host.
+  - `403` disallowed source host or transformation variant.
   - `404` source not found upstream.
   - Protected modes: `413` limits exceeded, `415` unsupported input,
     `422` invalid metadata, `502` upstream failure, `504` fetch deadline.
@@ -60,6 +73,17 @@ defmodule PhoenixImage.Plug do
   @default_cache_control "public, max-age=31536000, immutable"
   @max_upscale_factor 2.0
   @max_dimension 8192
+  @dimension_range 1..@max_dimension
+  @quality_range 1..100
+  @formats %{"webp" => :webp, "avif" => :avif, "jpg" => :jpg, "png" => :png}
+  @default_quality 80
+  @default_format :webp
+  @variant_allowlists [
+    allowed_widths: @dimension_range,
+    allowed_heights: @dimension_range,
+    allowed_qualities: @quality_range,
+    allowed_formats: Map.values(@formats)
+  ]
   @source_authority ~r/\A(?:https?:)?\/\/([^\/?#]*)/i
   @host_and_port ~r/\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?\z/
   @protected_errors %{
@@ -75,6 +99,15 @@ defmodule PhoenixImage.Plug do
 
   @impl true
   def init(opts) do
+    for {key, values} <- Keyword.take(opts, Keyword.keys(@variant_allowlists)) do
+      allowed = Keyword.fetch!(@variant_allowlists, key)
+
+      unless valid_allowlist?(values, allowed) do
+        raise ArgumentError,
+              "expected #{inspect(key)} to be a list of values in #{inspect(allowed)}"
+      end
+    end
+
     opts
     |> Keyword.put_new(:cache_control, @default_cache_control)
     |> Keyword.put_new(:allowed_hosts, [])
@@ -125,15 +158,20 @@ defmodule PhoenixImage.Plug do
          {:ok, quality} <- parse_quality(params["q"]),
          {:ok, format} <- parse_format(params["f"]),
          {:ok, upscale} <- parse_upscale(params["upscale"]),
-         {:ok, source_uri} <- normalize_source(source, conn, opts) do
+         {:ok, source_uri} <- normalize_source(source, conn, opts),
+         :ok <- allow_variant(width, opts[:allowed_widths], "w"),
+         :ok <- allow_variant(height, opts[:allowed_heights], "h"),
+         :ok <- allow_variant(quality, opts[:allowed_qualities], "q"),
+         :ok <- allow_variant(format, opts[:allowed_formats], "f") do
       options =
-        []
+        [
+          quality: quality,
+          format: format,
+          upscale: upscale,
+          max_upscale_factor: @max_upscale_factor
+        ]
         |> maybe_put(:width, width)
         |> maybe_put(:height, height)
-        |> maybe_put(:quality, quality)
-        |> maybe_put(:format, format)
-        |> maybe_put(:upscale, upscale)
-        |> maybe_put(:max_upscale_factor, @max_upscale_factor)
 
       {:ok, source_uri, options}
     end
@@ -142,34 +180,48 @@ defmodule PhoenixImage.Plug do
   defp validate_params(_conn, _params, _opts),
     do: {:error, {:bad_request, "Missing 'src' parameter"}}
 
+  defp valid_allowlist?([], _allowed), do: true
+
+  defp valid_allowlist?([value | rest], allowed),
+    do: value in allowed and valid_allowlist?(rest, allowed)
+
+  defp valid_allowlist?(_values, _allowed), do: false
+
+  defp allow_variant(nil, _allowed, _param), do: :ok
+  defp allow_variant(_value, nil, _param), do: :ok
+
+  defp allow_variant(value, allowed, param) do
+    if value in allowed, do: :ok, else: {:error, {:forbidden, "#{param} not allowed"}}
+  end
+
   defp parse_dimension(_param, value) when value in [nil, ""], do: {:ok, nil}
 
   defp parse_dimension(field, value) do
     parse_integer_in_range(
       value,
-      1..@max_dimension,
+      @dimension_range,
       "#{field} must be a whole number from 1 to #{@max_dimension} pixels, or left blank."
     )
   end
 
-  defp parse_quality(value) when value in [nil, ""], do: {:ok, nil}
+  defp parse_quality(value) when value in [nil, ""], do: {:ok, @default_quality}
 
   defp parse_quality(value) do
     parse_integer_in_range(
       value,
-      1..100,
+      @quality_range,
       "Quality (q) must be a whole number from 1 to 100, or left blank."
     )
   end
 
-  defp parse_format(nil), do: {:ok, nil}
+  defp parse_format(nil), do: {:ok, @default_format}
 
-  defp parse_format("webp"), do: {:ok, :webp}
-  defp parse_format("avif"), do: {:ok, :avif}
-  defp parse_format("jpg"), do: {:ok, :jpg}
-  defp parse_format("png"), do: {:ok, :png}
-
-  defp parse_format(_format), do: {:error, {:bad_request, "f must be one of webp,avif,jpg,png"}}
+  defp parse_format(value) do
+    case Map.fetch(@formats, value) do
+      {:ok, _format} = result -> result
+      :error -> {:error, {:bad_request, "f must be one of webp,avif,jpg,png"}}
+    end
+  end
 
   defp parse_upscale(nil), do: {:ok, false}
   defp parse_upscale("true"), do: {:ok, true}
