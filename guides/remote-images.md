@@ -159,15 +159,22 @@ config :phx_image, :image_component,
   signature_ttl: 300
 ```
 
-The route path must match the request path seen by the Plug, including any
-router prefix. A signature binds that path and the exact decoded values of
+Use a canonical, URL-encoded, root-relative route path, including any router
+prefix. It must match the request path seen by the Plug. Use only RFC 3986
+path characters and well-formed percent escapes (for example, `%C3%A9` for
+`é`), with no query, fragment, or `.` or `..` segments, even percent-encoded.
+The helper and component emit the supplied path unchanged.
+
+A signature binds that path and the exact decoded values of
 `src`, `w`, `h`, `q`, `f`, `upscale` and the optional expiry. Leave the nested
 source query intact when signing. Query ordering and equivalent outer escaping
 do not affect the signature; adding or removing a field or changing a decoded
 value does. Duplicate, unknown and malformed query fields are rejected.
-Missing, altered or expired signatures return HTTP 403. Omit `expires_at`
-(manual) or `signature_ttl` (component) to issue URLs without expiry. URLs
-with expiry stop working at the specified second; keep node clocks in sync.
+When the request reaches `PhoenixImage.Plug`, missing, altered or expired
+signatures return HTTP 403. Endpoint middleware or parsers can reject a
+request before the Plug runs. Omit `expires_at` (manual) or `signature_ttl`
+(component) to issue URLs without expiry. URLs with expiry stop working at the
+specified second; keep node clocks in sync.
 
 These URLs are bearer URLs: anyone who has one can replay it until it expires
 or the signing key changes. Sign only sources and transformations that the
@@ -177,10 +184,12 @@ credentials when configuring access logs and other request logging.
 
 ## Choose a cache lifetime
 
-Signed routes always reply with `Cache-Control: private, no-store`, overriding
-`:cache_control`. Configure CDNs and other shared caches to bypass caching for
-these routes so every request reaches the Plug for authorization. Purge any
-previously cached entries when enabling signing on an existing route.
+Responses sent by `PhoenixImage.Plug` on signed routes use
+`Cache-Control: private, no-store`, overriding `:cache_control`. Earlier
+endpoint middleware and parser errors are outside this guarantee. Configure
+CDNs and other shared caches to bypass caching for these routes so every
+request reaches the Plug for authorization. Purge any previously cached
+entries when enabling signing on an existing route.
 
 For unsigned routes, the default public, immutable one-year cache policy
 suits versioned assets. For a stable URL whose contents change, set a shorter

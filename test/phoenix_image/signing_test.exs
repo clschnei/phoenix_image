@@ -57,6 +57,42 @@ defmodule PhoenixImage.SigningTest do
              Signing.verify(@path, reordered, @provider, 100)
   end
 
+  test "canonical route paths are emitted and verified unchanged" do
+    for path <- ["/", @path, "/v1/caf%C3%A9/optimize%20image", "/v1.0/~icons/optimize%2Epng"] do
+      url = Signing.sign_url(path, %{src: @source}, key_provider: @provider)
+      assert %URI{path: ^path, query: query} = URI.parse(url)
+      assert {:ok, %{"src" => @source}} = Signing.verify(path, query, @provider, 100)
+    end
+  end
+
+  test "noncanonical route paths are rejected rather than normalized" do
+    for path <- [
+          "images/optimize",
+          "//example.com/optimize",
+          "/café/optimize",
+          "/images with spaces/optimize",
+          "/images[old]/optimize",
+          "/images\\optimize",
+          "/images/optimize?w=10",
+          "/images/optimize#top",
+          "/images/%",
+          "/images/%2",
+          "/images/%2g",
+          "/./optimize",
+          "/images/..",
+          "/images/%2E/optimize",
+          "/images/%2e%2E/optimize",
+          "/images/.%2e/optimize",
+          "/images/%2E."
+        ] do
+      assert_raise ArgumentError,
+                   "signed optimizer URL requires a canonical URL-encoded root-relative path",
+                   fn ->
+                     Signing.sign_url(path, %{src: @source}, key_provider: @provider)
+                   end
+    end
+  end
+
   test "changing route, source, any transformation or expiry invalidates a signature" do
     url = sign([src: @source, w: 80, h: 40, q: 70, f: "png", upscale: false], expires_at: 120)
     query = URI.parse(url).query

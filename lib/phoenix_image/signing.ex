@@ -13,9 +13,16 @@ defmodule PhoenixImage.Signing do
   @max_query_bytes 1_000_000
   @max_expiry 9_223_372_036_854_775_807
   @max_expiry_digits 19
+  # RFC 3986 path characters: pchar and the slash separator.
+  @encoded_route_path ~r"\A/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*\z"
+  @dot_segment ~r"/(?:\.|%2[eE]){1,2}(?:/|\z)"
 
   @doc """
-  Builds a signed URL for a root-relative optimizer route.
+  Builds a signed URL for a canonical, URL-encoded, root-relative optimizer route.
+
+  The path must use RFC 3986 path characters with well-formed percent escapes.
+  Literal or percent-encoded `.` and `..` segments are rejected. The supplied
+  path is emitted unchanged and must match the request path seen by the Plug.
 
   Pass the exact decoded source and transformations as a map (atom or string
   keys) or keyword list. Values are strings; integers for `w`, `h`, `q` and
@@ -38,9 +45,10 @@ defmodule PhoenixImage.Signing do
     provider = provider!(opts[:key_provider])
     expires_at = opts[:expires_at]
 
-    unless is_binary(path) and String.valid?(path) and
-             Regex.match?(~r{\A/(?!/)[^?#\\\x00-\x20\x7f]*\z}, path) do
-      raise ArgumentError, "signed optimizer URL requires a root-relative route path"
+    unless is_binary(path) and Regex.match?(@encoded_route_path, path) and
+             not Regex.match?(@dot_segment, path) do
+      raise ArgumentError,
+            "signed optimizer URL requires a canonical URL-encoded root-relative path"
     end
 
     unless is_nil(expires_at) or
