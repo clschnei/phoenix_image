@@ -18,10 +18,11 @@ for browser testing.
 ## Compatibility
 
 GitLab CI compiles and runs the test suite with the checked-in lockfile on
-Elixir 1.17.3 / OTP 27.3.4.21 and Elixir 1.20.4 / OTP 29.1.2. The current
-toolchain also runs `latest_deps`, which unlocks dependencies before resolving,
-compiling, and testing. The cache keys include the CI image tag, which pins
-both Elixir and OTP.
+Elixir 1.17.3 / OTP 27.3.4.21 and Elixir 1.20.4 / OTP 29.1.2. On the minimum
+toolchain, `minimum_consumer` resolves dependencies in a fresh Mix project,
+compiles, and starts `:phx_image`. The current toolchain also runs `latest_deps`,
+which unlocks dependencies before resolving, compiling, and testing. The cache
+keys include the CI image tag, which pins both Elixir and OTP.
 
 The consumer floor is Elixir 1.17 because Image and Color require it. OTP 27
 provides the Erlang `:json` module those dependencies expect; on older OTP

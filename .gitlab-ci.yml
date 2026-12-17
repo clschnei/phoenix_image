@@ -55,12 +55,51 @@ minimum_toolchain:
   stage: test
   interruptible: true
   variables:
-    ELIXIR_IMAGE_TAG: "1.17.3-erlang-27.3.4.21-debian-bookworm-20261123"
+    ELIXIR_IMAGE_TAG: &minimum_elixir_image_tag "1.17.3-erlang-27.3.4.21-debian-bookworm-20261123"
     MIX_ENV: test
   script:
     - mix deps.get --check-locked
     - mix compile --warnings-as-errors
     - mix test
+
+minimum_consumer:
+  stage: test
+  interruptible: true
+  variables:
+    ELIXIR_IMAGE_TAG: *minimum_elixir_image_tag
+    MIX_ENV: prod
+    MIX_HOME: "$CI_PROJECT_DIR/.mix"
+    HEX_HOME: "$CI_PROJECT_DIR/.hex"
+  cache:
+    key: "$CI_JOB_NAME-$ELIXIR_IMAGE_TAG"
+    paths:
+      - .mix/
+      - .hex/packages/
+  script:
+    - cd "$(mktemp -d)"
+    - |
+      cat > mix.exs <<'EOF'
+      defmodule MinimumConsumer.MixProject do
+        use Mix.Project
+
+        def project do
+          [
+            app: :minimum_consumer,
+            version: "0.0.0",
+            deps: [{:phx_image, path: System.fetch_env!("CI_PROJECT_DIR")}]
+          ]
+        end
+      end
+      EOF
+    - mix deps.get
+    - |
+      # Mix 1.17 only warns about dependencies that declare a newer Elixir requirement.
+      mix compile --warnings-as-errors > compile.log 2>&1 || { cat compile.log; exit 1; }
+      cat compile.log
+      if grep -q '^warning: the dependency .* requires Elixir ' compile.log; then
+        exit 1
+      fi
+    - mix run --no-compile --no-start -e '{:ok, _} = Application.ensure_all_started(:phx_image)'
 
 resource_workload:
   extends: .cached_mix
