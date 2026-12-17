@@ -38,6 +38,9 @@ defmodule PhoenixImage.Plug do
 
   ## Responses
 
+  This Plug sends the response and halts the connection on success and on
+  every handled error. Plugs later in the pipeline do not run.
+
   - `200` with optimized binary body, output `Content-Type` and `Cache-Control`.
     May include `x-phoenix-image-upscale: skipped` when enlargement was clamped.
   - `400` invalid parameters.
@@ -47,7 +50,7 @@ defmodule PhoenixImage.Plug do
     `422` invalid metadata, `502` upstream failure, `504` fetch deadline.
   - `500` static upstream failure or processing error.
   - `503` optimization queue full, queue wait expired, or optimization unavailable.
-    These responses halt the connection and include `Retry-After: 1` and
+    These responses include `Retry-After: 1` and
     `Cache-Control: no-store`. See [resource protection](guides/resource-protection.md)
     for queue configuration and protected mode errors.
   """
@@ -99,7 +102,6 @@ defmodule PhoenixImage.Plug do
         |> put_resp_header("retry-after", "1")
         |> put_resp_header("cache-control", "no-store")
         |> send_resp(503, unavailable_message(reason))
-        |> halt()
 
       {:error, reason} when is_map_key(@protected_errors, reason) ->
         send_resp(conn, Map.fetch!(@protected_errors, reason), "Image error: #{reason}")
@@ -108,6 +110,7 @@ defmodule PhoenixImage.Plug do
         status = if String.contains?(reason, "status 404"), do: 404, else: 500
         send_resp(conn, status, "Error: #{reason}")
     end
+    |> halt()
   end
 
   defp unavailable_message(:busy), do: "Image optimization queue full"
