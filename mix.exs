@@ -45,6 +45,8 @@ defmodule PhoenixImage.MixProject do
       {:finch, "~> 0.24"},
       # Finch accepts older Mint releases; 1.12.1 includes the TLS fix and trust-store follow-up.
       {:mint, ">= 1.12.1 and < 2.0.0"},
+      # Mint's HPAX requirement still permits 1.1.0, which is affected by CVE-2026-144493.
+      {:hpax, "~> 1.1.1"},
       {:telemetry, "~> 1.0"},
       {:bandit, "~> 1.10", only: [:dev, :test]},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
