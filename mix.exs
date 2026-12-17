@@ -8,7 +8,7 @@ defmodule PhoenixImage.MixProject do
       app: :phx_image,
       version: @version,
       description: "On-demand image optimization Plug and component for Phoenix.",
-      elixir: "~> 1.15",
+      elixir: "~> 1.17",
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       aliases: aliases(),

@@ -30,10 +30,15 @@ Add this dependency to `deps/0` in `mix.exs`, then run `mix deps.get`:
 {:phx_image, "~> 0.4.0"}
 ```
 
-The package targets Elixir `~> 1.15` and Plug `~> 1.19`. For the HEEx component,
-also add `{:phoenix_live_view, "~> 1.0"}` if your app doesn't already include it.
+The package requires Elixir 1.17 or later, Erlang/OTP 27 or later, and Plug
+`~> 1.19`. Use an [Elixir and OTP pairing supported by Elixir](https://hexdocs.pm/elixir/compatibility-and-deprecations.html#between-elixir-and-erlang-otp).
+For the HEEx component, also add `{:phoenix_live_view, "~> 1.0"}` if your app
+doesn't already include it.
+
 [Vix](https://hexdocs.pm/vix/) provides prebuilt binaries on supported platforms.
-Available output codecs depend on the libvips build.
+If you supply your own libvips build, enable JPEG, PNG, and WebP loading and
+saving, plus libheif with an AV1 encoder if you serve AVIF output. WebP is the
+default output, so its encoder is required for requests that omit `f`.
 
 ## Quick start
 

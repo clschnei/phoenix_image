@@ -15,6 +15,25 @@ mix docs --warnings-as-errors
 Dialyzer. Use local fixtures or Bandit for HTTP tests. See the [demo](demo/README.md)
 for browser testing.
 
+## Compatibility
+
+GitLab CI compiles and runs the test suite with the checked-in lockfile on
+Elixir 1.17.3 / OTP 27.3.4.21 and Elixir 1.20.4 / OTP 29.1.2. On the minimum
+toolchain, `minimum_consumer` resolves dependencies in a fresh Mix project,
+compiles, and starts `:phx_image`. The current toolchain also runs `latest_deps`,
+which unlocks dependencies before resolving, compiling, and testing. The cache
+keys include the CI image tag, which pins both Elixir and OTP.
+
+The consumer floor is Elixir 1.17 because Image and Color require it. OTP 27
+provides the Erlang `:json` module those dependencies expect; on older OTP
+versions, the default dependency resolution can compile but fail at startup
+because `json_polyfill` was not installed.
+
+Use Vix's prebuilt binaries for the same codec coverage as CI. With a custom
+libvips build, the suite needs JPEG, PNG, and WebP loaders and savers, plus
+AVIF encoding through libheif with an AV1 encoder. The Plug format test
+exercises all four output encoders.
+
 ## Documentation
 
 Keep setup in the README, contracts and specs beside public functions, and
