@@ -201,6 +201,24 @@ defmodule PhoenixImage.AdmissionTest do
     end
   end
 
+  @tag start_app: false
+  test "denies disallowed variants before admission or fetching", %{url: url} do
+    conn = %{conn(:get, "/", %{"src" => url <> "/denied", "w" => "9"}) | host: "127.0.0.1"}
+    opts = PhoenixImage.Plug.init(allowed_widths: [8])
+
+    assert PhoenixImage.Plug.call(conn, opts).status == 403
+    refute_received {:upstream, "/denied", _}
+  end
+
+  @tag settings: [mode: :protected, input_limits: [max_output_dimension: 8]]
+  test "allowed variants still respect protected output limits", %{url: url} do
+    conn = %{conn(:get, "/", %{"src" => url <> "/allowed", "w" => "9"}) | host: "127.0.0.1"}
+    opts = PhoenixImage.Plug.init(allowed_widths: [9])
+
+    assert PhoenixImage.Plug.call(conn, opts).status == 413
+    refute_received {:upstream, "/allowed", _}
+  end
+
   @tag settings: [
          mode: :protected,
          input_limits: [max_bytes: 4096, max_output_dimension: 8, fetch_timeout: 250]

@@ -72,3 +72,26 @@ config :phx_image, :image_component,
 Use positive pixel widths within the Plug and deployment limits. Keep the
 list short enough that common layouts reuse the same cached variants.
 If you change `optimize_path`, mount the Plug at the new path too.
+
+## Restrict variants on a route
+
+Set Plug allowlists to limit the variants a route accepts:
+
+```elixir
+get "/images/optimize", PhoenixImage.Plug,
+  allowed_widths: [640, 1200],
+  allowed_heights: [800],
+  allowed_qualities: [80],
+  allowed_formats: [:webp]
+```
+
+For example, pair this route with `device_sizes: [640, 1200]` for the flexible
+layout above. The width list must cover both the fallback `src` width and the
+widths the component puts in `srcset`. The fallback also requests `h=800`;
+`srcset` candidates omit `h`, so the height allowlist does not apply to them.
+
+Omitting `q` (or leaving it blank) uses quality 80. Omitting `f` uses WebP;
+a blank `f` is invalid. Include these defaults in the route's allowlists
+if your URLs rely on them. An omitted allowlist does not restrict that
+parameter. A valid request outside the route's allowlists gets a `403`
+before the source is fetched.
