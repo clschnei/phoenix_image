@@ -234,6 +234,19 @@ defmodule PhoenixImage.AdmissionTest do
   end
 
   for mode <- [:static, :protected, :adaptive] do
+    @tag settings: [mode: mode]
+    test "#{mode} validates direct-call dimensions before fetching", %{url: url} do
+      for dimension <- [-10_000, 0, 2.5, false, "2"] do
+        assert {:error, {:bad_request, "Dimensions must be positive integers"}} =
+                 Optimizer.process(url, width: dimension, height: 1000)
+
+        assert {:error, {:bad_request, "Dimensions must be positive integers"}} =
+                 Optimizer.process(url, height: dimension)
+      end
+
+      refute_received {:upstream, _, _}
+    end
+
     @tag settings: [
            mode: mode,
            input_limits: [fetch_timeout: 250, max_dimension: 16_384, max_output_dimension: 16_384]
@@ -277,6 +290,54 @@ defmodule PhoenixImage.AdmissionTest do
                plug(url, "/too-wide-for-webp", "webp")
 
       assert {:ok, _, "image/png", _} = optimize(url)
+    end
+  end
+
+  @tag settings: [mode: :static, input_limits: [max_output_dimension: 8]]
+  test "static direct calls do not enforce the protected output cap", %{url: url} do
+    assert {:ok, _, "image/png", _} = Optimizer.process(url, width: 9, format: :png)
+  end
+
+  test "static maps an HTTP/1 pool checkout timeout to the fetch timeout contract", %{url: url} do
+    start_supervised!({Finch, name: CheckoutTestFinch, pools: %{default: [size: 1, count: 1]}})
+
+    previous_req_options = Req.default_options()
+    on_exit(fn -> Req.default_options(previous_req_options) end)
+
+    Req.default_options(
+      Keyword.merge(previous_req_options,
+        finch: [name: CheckoutTestFinch, pool_timeout: 50],
+        retry: false
+      )
+    )
+
+    holder = Task.async(fn -> Req.get(url <> "/hold/checkout") end)
+    assert_receive {:upstream, "/hold/checkout", upstream}, @timeout
+
+    try do
+      assert {:error, :fetch_timeout} = optimize(url <> "/checkout/direct")
+
+      assert %{status: 504, halted: true, resp_body: "Source image fetch timed out"} =
+               plug(url, "/checkout/http")
+
+      refute_received {:upstream, _, _}
+    after
+      send(upstream, :respond)
+    end
+
+    assert {:ok, %{status: 200}} = Task.await(holder)
+    assert {:ok, _, "image/png", _} = optimize(url)
+  end
+
+  test "static preserves unexpected Req exceptions", %{url: url} do
+    request =
+      Req.new(url: url)
+      |> Req.Request.append_response_steps(
+        unexpected_error: fn _ -> raise "unexpected response step error" end
+      )
+
+    assert_raise RuntimeError, "unexpected response step error", fn ->
+      Optimizer.process(request)
     end
   end
 
@@ -353,14 +414,7 @@ defmodule PhoenixImage.AdmissionTest do
   end
 
   @tag settings: [mode: :protected]
-  test "invalid dimensions and reservations cannot reduce outstanding budgets", %{url: url} do
-    for dimension <- [-10_000, 0, 2.5, false, "2"] do
-      assert {:error, {:bad_request, _}} = Optimizer.process(url, width: dimension, height: 1000)
-      assert {:error, {:bad_request, _}} = Optimizer.process(url, height: dimension)
-    end
-
-    refute_received {:upstream, _, _}
-
+  test "invalid reservations cannot reduce outstanding budgets" do
     for estimate <- [-1, 0, 1.5] do
       assert {:error, :memory_limit} = Task.await(hold_processing(estimate))
     end

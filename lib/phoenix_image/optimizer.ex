@@ -90,6 +90,7 @@ defmodule PhoenixImage.Optimizer do
 
   - `{:ok, binary, mime_type, metadata}` on success, e.g. MIME type
     `"image/webp"` and `%{upscale_skipped: false}`
+  - `{:error, {:bad_request, message}}` when a dimension is not a positive integer
   - `{:error, :not_found}` for upstream HTTP 404
   - `{:error, :fetch_timeout}` for an upstream fetch timeout
   - `{:error, :fetch_failed}` for other upstream failures, including non-binary responses
@@ -115,14 +116,16 @@ defmodule PhoenixImage.Optimizer do
     case Process.whereis(PhoenixImage.Protected) do
       nil ->
         PhoenixImage.Admission.run(fn ->
-          with {:ok, binary} <- fetch_image(source) do
+          with :ok <- validate_dimensions(options),
+               {:ok, binary} <- fetch_image(source) do
             do_process(binary, options, nil)
           end
         end)
 
       controller ->
         PhoenixImage.Protected.run(controller, fn limits, reserve ->
-          with :ok <- validate_dimensions(options, limits),
+          with :ok <- validate_dimensions(options),
+               :ok <- check_output(options[:width] || 1, options[:height] || 1, limits),
                {:ok, binary, {w, h} = size} <- PhoenixImage.Download.fetch(source, limits),
                {ow, oh} <- output_size(w, h, options),
                :ok <- check_output(ow, oh, limits),
@@ -133,11 +136,11 @@ defmodule PhoenixImage.Optimizer do
     end
   end
 
-  defp validate_dimensions(options, limits) do
+  defp validate_dimensions(options) do
     if Enum.all?([options[:width], options[:height]], fn value ->
          is_nil(value) or (is_integer(value) and value > 0)
        end) do
-      check_output(options[:width] || 1, options[:height] || 1, limits)
+      :ok
     else
       {:error, {:bad_request, "Dimensions must be positive integers"}}
     end
@@ -168,6 +171,17 @@ defmodule PhoenixImage.Optimizer do
       {:error, %{reason: :timeout}} -> {:error, :fetch_timeout}
       _ -> {:error, :fetch_failed}
     end
+  rescue
+    error in RuntimeError ->
+      # Finch only reraises the NimblePool checkout timeout as a RuntimeError.
+      # The original exit stack identifies that path without matching the message.
+      case __STACKTRACE__ do
+        [{NimblePool, :exit!, 3, _}, {Finch.HTTP1.Pool, :request, 6, _} | _] ->
+          {:error, :fetch_timeout}
+
+        stacktrace ->
+          reraise error, stacktrace
+      end
   end
 
   defp do_process(binary, options, protection) do
