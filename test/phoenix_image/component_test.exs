@@ -27,8 +27,10 @@ defmodule PhoenixImage.ComponentTest do
   end
 
   setup_all do
-    start_supervised!({Bandit, plug: MockImageServer, scheme: :http, port: 4011})
-    :ok
+    server = start_supervised!({Bandit, plug: MockImageServer, ip: {127, 0, 0, 1}, port: 0})
+
+    {:ok, {{127, 0, 0, 1}, port}} = ThousandIsland.listener_info(server)
+    %{port: port, image_url: "http://localhost:#{port}/image.png"}
   end
 
   setup do
@@ -52,10 +54,10 @@ defmodule PhoenixImage.ComponentTest do
     :ok
   end
 
-  test "renders next-like img attrs and optimized src/srcset" do
+  test "renders next-like img attrs and optimized src/srcset", %{image_url: image_url} do
     html =
       render_component(&Component.image/1,
-        src: "http://localhost:4011/image.png",
+        src: image_url,
         alt: "Red box",
         width: 200,
         height: 100,
@@ -69,17 +71,17 @@ defmodule PhoenixImage.ComponentTest do
     assert html =~ ~s(srcset=")
   end
 
-  test "generated src URL resolves through plug pipeline" do
+  test "generated src URL resolves through plug pipeline", %{port: port, image_url: image_url} do
     attrs =
       Component.image_attrs(
-        src: "http://localhost:4011/image.png",
+        src: image_url,
         alt: "Red box",
         width: 120,
         height: 60,
         quality: 70
       )
 
-    conn = run_optimize_request(attrs.src)
+    conn = run_optimize_request(attrs.src, port)
 
     assert conn.status == 200
     assert get_resp_header(conn, "content-type") |> hd() |> String.starts_with?("image/")
@@ -88,10 +90,10 @@ defmodule PhoenixImage.ComponentTest do
     assert Image.height(image) == 60
   end
 
-  test "fill disallows width/height" do
+  test "fill disallows width/height", %{image_url: image_url} do
     assert_raise ArgumentError, "fill=true cannot be used with width/height", fn ->
       Component.image_attrs(
-        src: "http://localhost:4011/image.png",
+        src: image_url,
         alt: "Red box",
         fill: true,
         width: 100
@@ -99,16 +101,16 @@ defmodule PhoenixImage.ComponentTest do
     end
   end
 
-  test "requires width and height when fill=false" do
+  test "requires width and height when fill=false", %{image_url: image_url} do
     assert_raise ArgumentError, "width and height are required when fill is false", fn ->
-      Component.image_attrs(src: "http://localhost:4011/image.png", alt: "Red box", width: 100)
+      Component.image_attrs(src: image_url, alt: "Red box", width: 100)
     end
   end
 
-  test "preload sets eager loading and fetch priority" do
+  test "preload sets eager loading and fetch priority", %{image_url: image_url} do
     attrs =
       Component.image_attrs(
-        src: "http://localhost:4011/image.png",
+        src: image_url,
         alt: "Red box",
         width: 120,
         height: 60,
@@ -119,17 +121,17 @@ defmodule PhoenixImage.ComponentTest do
     assert attrs.fetchpriority == "high"
   end
 
-  test "unoptimized bypasses optimize url and srcset" do
+  test "unoptimized bypasses optimize url and srcset", %{image_url: image_url} do
     attrs =
       Component.image_attrs(
-        src: "http://localhost:4011/image.png",
+        src: image_url,
         alt: "Red box",
         width: 120,
         height: 60,
         unoptimized: true
       )
 
-    assert attrs.src == "http://localhost:4011/image.png"
+    assert attrs.src == image_url
     refute Map.has_key?(attrs, :srcset)
   end
 
@@ -144,12 +146,11 @@ defmodule PhoenixImage.ComponentTest do
     end
   end
 
-  defp run_optimize_request(url) do
+  defp run_optimize_request(url, port) do
     %URI{path: path, query: query} = URI.parse(url)
     params = URI.decode_query(query || "")
 
-    conn =
-      %{conn(:get, path, params) | host: "localhost", scheme: :http, port: 4011}
+    conn = %{conn(:get, path, params) | host: "localhost", scheme: :http, port: port}
 
     PhoenixImage.Plug.call(conn, allowed_hosts: ["localhost"])
   end
