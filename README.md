@@ -96,6 +96,7 @@ entirely by CSS, use `fill={true}` instead of both dimensions.
   for per-node input and memory budgets, bounded queues and fetch deadlines.
   Static mode remains the default. Check that your sources are single-image
   JPEG, PNG or WebP before switching; AVIF is output only in protected mode.
+  Check that responsive candidates and fallback dimensions fit your output limit.
 - **Remote images:** [Allow the CDN's exact origin in the Plug and its host in the component](guides/remote-images.md).
   The Plug denies sources by default and all modes reject upstream redirects.
   If upgrading from Plug `:allowed_hosts`,

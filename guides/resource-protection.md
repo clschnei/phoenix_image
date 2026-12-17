@@ -44,6 +44,9 @@ config :phx_image,
     queue_timeout: 1_250,
     memory_budget: 268_435_456
   ]
+
+config :phx_image, :image_component,
+  device_sizes: [640, 750, 828, 1080, 1200, 1920, 2048]
 ```
 
 This reserves up to 16 MiB for source payloads and 256 MiB for **estimated**
@@ -53,6 +56,20 @@ limit, not a cap on peak resident memory. In this example, the two queue
 waits and fetch deadline add up to five seconds; configure your reverse
 proxy and any other request timeouts to allow that plus expected processing
 and response time. Active processing has no deadline.
+
+The `device_sizes` override keeps `fill` and nonempty `sizes` candidates
+within the 2048-pixel output limit by dropping the default `3840w`
+candidate. The standard `image_sizes` already fit this limit, but fixed-size
+images also include their explicit `width` as a candidate. If you customize
+either width list, keep its entries within your output limit. Keep both
+explicit fallback dimensions within the limit as well.
+
+Each `srcset` request specifies only a width. Protected mode also checks the
+height derived from the source aspect ratio before resizing, so a portrait
+image may need smaller candidate widths even when the requested width is
+within the limit. A `fill` fallback URL has no dimensions and requests the
+original size; both source dimensions must fit the output limit for that URL.
+Check the widths and fallback URLs against the aspect ratios and sizes you serve.
 
 Configure the Plug separately in your router, outside an aliased scope.
 Replace these example origins with exact destinations the app can reach,
@@ -77,8 +94,11 @@ Before rolling out, check that sources are single-image JPEG, PNG or WebP.
 AVIF is available as an output if supported by your libvips build, but is not a
 protected or adaptive input. Restart a canary node with the new configuration
 and try a supported image (200), an oversized source (413) and an unsupported
-input (415) through the Plug. Check [telemetry](telemetry.md) and the node's
-memory under representative load before restarting the remaining nodes.
+input (415) through the Plug. Request a generated responsive candidate URL
+(for example, `2048w` for a landscape image) and its fallback `src`; confirm
+both return 200. Include portrait or `fill` images if you serve them.
+Check [telemetry](telemetry.md) and the node's memory under representative
+load before restarting the remaining nodes.
 To roll back, remove `mode` or set `mode: :static` and restart the affected nodes.
 Keep the configured origins in place.
 

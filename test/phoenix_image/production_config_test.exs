@@ -49,10 +49,13 @@ defmodule PhoenixImage.ProductionConfigTest do
 
     oversized = Image.new!(4097, 1, color: :red)
     {:ok, oversized_png} = Image.write(oversized, :memory, suffix: ".png")
+    landscape = Image.new!(2304, 1152, color: :red)
+    {:ok, landscape_png} = Image.write(landscape, :memory, suffix: ".png")
     gif = Base.decode64!("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 
     images = %{
       "/logo.png" => {"image/png", File.read!(@logo)},
+      "/landscape.png" => {"image/png", landscape_png},
       "/oversized.png" => {"image/png", oversized_png},
       "/unsupported.gif" => {"image/gif", gif}
     }
@@ -67,6 +70,27 @@ defmodule PhoenixImage.ProductionConfigTest do
     assert Image.width(image) == 32
     assert %Plug.Conn{status: 413} = optimize("/oversized.png", opts)
     assert %Plug.Conn{status: 415} = optimize("/unsupported.gif", opts)
+
+    attrs =
+      PhoenixImage.Component.image_attrs(
+        src: "/landscape.png",
+        alt: "",
+        width: 1024,
+        height: 512,
+        sizes: "100vw"
+      )
+
+    refute attrs.srcset =~ " 3840w"
+
+    assert [candidate, "2048w"] =
+             attrs.srcset |> String.split(", ") |> List.last() |> String.split()
+
+    assert %Plug.Conn{status: 200, resp_body: body} =
+             PhoenixImage.Plug.call(conn(:get, candidate), opts)
+
+    assert {:ok, image} = Image.from_binary(body)
+    assert {Image.width(image), Image.height(image)} == {2048, 1024}
+    assert %Plug.Conn{status: 200} = PhoenixImage.Plug.call(conn(:get, attrs.src), opts)
   end
 
   defp optimize(source, opts) do
