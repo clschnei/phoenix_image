@@ -169,7 +169,8 @@ A signature binds that path and the exact decoded values of
 `src`, `w`, `h`, `q`, `f`, `upscale` and the optional expiry. Leave the nested
 source query intact when signing. Query ordering and equivalent outer escaping
 do not affect the signature; adding or removing a field or changing a decoded
-value does. Duplicate, unknown and malformed query fields are rejected.
+value does. Duplicate, unknown and malformed query fields are rejected. The
+encoded query, including the signature, is limited to 1,000,000 bytes.
 When the request reaches `PhoenixImage.Plug`, missing, altered or expired
 signatures return HTTP 403. Endpoint middleware or parsers can reject a
 request before the Plug runs. Omit `expires_at` (manual) or `signature_ttl`
@@ -185,10 +186,12 @@ credentials when configuring access logs and other request logging.
 ## Choose a cache lifetime
 
 Responses sent by `PhoenixImage.Plug` on signed routes use
-`Cache-Control: private, no-store`, overriding `:cache_control`. Earlier
-endpoint middleware and parser errors are outside this guarantee. Configure
-CDNs and other shared caches to bypass caching for these routes so every
-request reaches the Plug for authorization. Purge any previously cached
+`Cache-Control: private, no-store`, overriding `:cache_control`. This applies
+when the image Plug handles the request; earlier endpoint or parser errors
+may use a different header. Configure response middleware to preserve
+`private, no-store` on signed routes and verify the header sent to the client.
+Configure CDNs and other shared caches to bypass caching for these routes so
+every request reaches the Plug for authorization. Purge any previously cached
 entries when enabling signing on an existing route.
 
 For unsigned routes, the default public, immutable one-year cache policy

@@ -28,6 +28,8 @@ defmodule PhoenixImage.Signing do
   keys) or keyword list. Values are strings; integers for `w`, `h`, `q` and
   booleans for `upscale` are also accepted. Omit unused parameters. Pass the
   original source URL, including any nested query, without outer escaping.
+  Raises `ArgumentError` if the complete encoded query, including the signature,
+  exceeds 1,000,000 bytes.
 
   `:key_provider` is `{module, function}`. Optional `:expires_at` is a positive
   Unix timestamp in seconds; the URL stops working at that second.
@@ -101,7 +103,13 @@ defmodule PhoenixImage.Signing do
       if expires_at, do: Map.put(params, "exp", Integer.to_string(expires_at)), else: params
 
     query = canonical_query(params)
-    path <> "?" <> query <> "&sig=" <> mac(path, query, key)
+    signed_query = query <> "&sig=" <> mac(path, query, key)
+
+    if byte_size(signed_query) > @max_query_bytes do
+      raise ArgumentError, "signed optimizer query exceeds #{@max_query_bytes} bytes"
+    end
+
+    path <> "?" <> signed_query
   end
 
   defp put_signing_param!({key, value}, params) when is_atom(key),

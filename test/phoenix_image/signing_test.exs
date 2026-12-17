@@ -57,6 +57,20 @@ defmodule PhoenixImage.SigningTest do
              Signing.verify(@path, reordered, @provider, 100)
   end
 
+  test "issuance and verification agree on the encoded query size limit" do
+    prefix = "/image.png?label="
+    overhead = byte_size(URI.parse(sign(src: prefix)).query)
+    source = prefix <> String.duplicate("a", 1_000_000 - overhead)
+    query = URI.parse(sign(src: source)).query
+
+    assert byte_size(query) == 1_000_000
+    assert {:ok, %{"src" => ^source}} = Signing.verify(@path, query, @provider, 100)
+
+    assert_raise ArgumentError, "signed optimizer query exceeds 1000000 bytes", fn ->
+      sign(src: source <> "a")
+    end
+  end
+
   test "canonical route paths are emitted and verified unchanged" do
     for path <- ["/", @path, "/v1/caf%C3%A9/optimize%20image", "/v1.0/~icons/optimize%2Epng"] do
       url = Signing.sign_url(path, %{src: @source}, key_provider: @provider)
