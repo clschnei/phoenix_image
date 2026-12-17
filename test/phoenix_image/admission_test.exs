@@ -27,6 +27,21 @@ defmodule PhoenixImage.AdmissionTest do
     def call(%{request_path: "/missing"} = conn, _opts), do: send_resp(conn, 404, "")
     def call(%{request_path: "/invalid"} = conn, _opts), do: send_resp(conn, 200, "not an image")
 
+    def call(%{request_path: "/upstream-error"} = conn, _opts),
+      do: send_resp(conn, 500, "Private upstream detail: status 404")
+
+    def call(%{request_path: "/unreadable"} = conn, {_, image}) do
+      # A PNG bit depth of zero passes the dimension probe but fails decoding.
+      <<header::binary-size(24), _bit_depth, rest::binary>> = image
+      send_resp(conn, 200, <<header::binary, 0, rest::binary>>)
+    end
+
+    def call(%{request_path: "/too-wide-for-webp"} = conn, _opts) do
+      # WebP cannot encode a side longer than 16,383 pixels.
+      image = Image.new!(16_384, 1, color: :red)
+      send_resp(conn, 200, Image.write!(image, :memory, suffix: ".png"))
+    end
+
     def call(%{request_path: "/chunks"} = conn, {_, image}) do
       conn = send_chunked(conn, 200)
       {:ok, conn} = chunk(conn, :binary.copy(<<0>>, 4096))
@@ -193,8 +208,7 @@ defmodule PhoenixImage.AdmissionTest do
 
     missing = plug(url, "/missing")
 
-    assert %{status: 404, halted: true, resp_body: "Error: Failed to fetch image: status 404"} =
-             missing
+    assert %{status: 404, halted: true, resp_body: "Source image not found"} = missing
 
     for response <- [success, malformed, denied, missing] do
       refute response.private[:downstream_ran]
@@ -217,6 +231,114 @@ defmodule PhoenixImage.AdmissionTest do
 
     assert PhoenixImage.Plug.call(conn, opts).status == 413
     refute_received {:upstream, "/allowed", _}
+  end
+
+  for mode <- [:static, :protected, :adaptive] do
+    @tag settings: [mode: mode]
+    test "#{mode} validates direct-call dimensions before fetching", %{url: url} do
+      for dimension <- [-10_000, 0, 2.5, false, "2"] do
+        assert {:error, {:bad_request, "Dimensions must be positive integers"}} =
+                 Optimizer.process(url, width: dimension, height: 1000)
+
+        assert {:error, {:bad_request, "Dimensions must be positive integers"}} =
+                 Optimizer.process(url, height: dimension)
+      end
+
+      refute_received {:upstream, _, _}
+    end
+
+    @tag settings: [
+           mode: mode,
+           input_limits: [fetch_timeout: 250, max_dimension: 16_384, max_output_dimension: 16_384]
+         ]
+    test "#{mode} returns stable reasons and safe HTTP responses for shared failures", %{url: url} do
+      previous_req_options = Req.default_options()
+      on_exit(fn -> Req.default_options(previous_req_options) end)
+      Req.default_options(Keyword.merge(previous_req_options, receive_timeout: 250, retry: false))
+
+      for {path, reason, status, body} <- [
+            {"/missing", :not_found, 404, "Source image not found"},
+            {"/upstream-error", :fetch_failed, 502, "Source image fetch failed"},
+            {"/unreadable", :invalid_image, 422, "Source image could not be read"}
+          ] do
+        assert {:error, ^reason} = optimize(url <> path)
+        assert %{status: ^status, halted: true, resp_body: ^body} = response = plug(url, path)
+        refute response.private[:downstream_ran]
+        assert get_resp_header(response, "retry-after") == []
+      end
+
+      assert {:error, :fetch_timeout} = optimize(url <> "/hold/direct")
+      assert_receive {:upstream, "/hold/direct", upstream}, @timeout
+      send(upstream, :respond)
+
+      assert %{status: 504, halted: true, resp_body: "Source image fetch timed out"} =
+               plug(url, "/hold/http")
+
+      assert_receive {:upstream, "/hold/http", upstream}, @timeout
+      send(upstream, :respond)
+
+      reason =
+        case Vix.Vips.Foreign.find_save_buffer(".webp") do
+          {:ok, _} -> :processing_failed
+          {:error, _} -> :encoder_unavailable
+        end
+
+      assert {:error, ^reason} =
+               Optimizer.process(url <> "/too-wide-for-webp", format: :webp)
+
+      assert %{status: 500, halted: true, resp_body: "Image optimization failed"} =
+               plug(url, "/too-wide-for-webp", "webp")
+
+      assert {:ok, _, "image/png", _} = optimize(url)
+    end
+  end
+
+  @tag settings: [mode: :static, input_limits: [max_output_dimension: 8]]
+  test "static direct calls do not enforce the protected output cap", %{url: url} do
+    assert {:ok, _, "image/png", _} = Optimizer.process(url, width: 9, format: :png)
+  end
+
+  test "static maps an HTTP/1 pool checkout timeout to the fetch timeout contract", %{url: url} do
+    start_supervised!({Finch, name: CheckoutTestFinch, pools: %{default: [size: 1, count: 1]}})
+
+    previous_req_options = Req.default_options()
+    on_exit(fn -> Req.default_options(previous_req_options) end)
+
+    Req.default_options(
+      Keyword.merge(previous_req_options,
+        finch: [name: CheckoutTestFinch, pool_timeout: 50],
+        retry: false
+      )
+    )
+
+    holder = Task.async(fn -> Req.get(url <> "/hold/checkout") end)
+    assert_receive {:upstream, "/hold/checkout", upstream}, @timeout
+
+    try do
+      assert {:error, :fetch_timeout} = optimize(url <> "/checkout/direct")
+
+      assert %{status: 504, halted: true, resp_body: "Source image fetch timed out"} =
+               plug(url, "/checkout/http")
+
+      refute_received {:upstream, _, _}
+    after
+      send(upstream, :respond)
+    end
+
+    assert {:ok, %{status: 200}} = Task.await(holder)
+    assert {:ok, _, "image/png", _} = optimize(url)
+  end
+
+  test "static preserves unexpected Req exceptions", %{url: url} do
+    request =
+      Req.new(url: url)
+      |> Req.Request.append_response_steps(
+        unexpected_error: fn _ -> raise "unexpected response step error" end
+      )
+
+    assert_raise RuntimeError, "unexpected response step error", fn ->
+      Optimizer.process(request)
+    end
   end
 
   @tag settings: [
@@ -292,14 +414,7 @@ defmodule PhoenixImage.AdmissionTest do
   end
 
   @tag settings: [mode: :protected]
-  test "invalid dimensions and reservations cannot reduce outstanding budgets", %{url: url} do
-    for dimension <- [-10_000, 0, 2.5, false, "2"] do
-      assert {:error, {:bad_request, _}} = Optimizer.process(url, width: dimension, height: 1000)
-      assert {:error, {:bad_request, _}} = Optimizer.process(url, height: dimension)
-    end
-
-    refute_received {:upstream, _, _}
-
+  test "invalid reservations cannot reduce outstanding budgets" do
     for estimate <- [-1, 0, 1.5] do
       assert {:error, :memory_limit} = Task.await(hold_processing(estimate))
     end
@@ -585,8 +700,8 @@ defmodule PhoenixImage.AdmissionTest do
   test "fetch errors, decode errors, and exceptions release the permit", %{url: url} do
     controller = Process.whereis(Admission)
 
-    assert {:error, "Failed to fetch image: status 404"} = optimize(url <> "/missing")
-    assert {:error, "Image processing failed: " <> _} = optimize(url <> "/invalid")
+    assert {:error, :not_found} = optimize(url <> "/missing")
+    assert {:error, :invalid_image} = optimize(url <> "/invalid")
 
     source =
       Req.new(url: url)
@@ -772,8 +887,8 @@ defmodule PhoenixImage.AdmissionTest do
 
   defp optimize(source), do: Optimizer.process(source, format: :png)
 
-  defp plug(url, path \\ "/next") do
-    %{conn(:get, "/", %{"src" => url <> path, "f" => "png"}) | host: "127.0.0.1"}
+  defp plug(url, path \\ "/next", format \\ "png") do
+    %{conn(:get, "/", %{"src" => url <> path, "f" => format}) | host: "127.0.0.1"}
     |> ImagePipeline.call([])
   end
 
