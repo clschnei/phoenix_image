@@ -88,10 +88,19 @@ defmodule PhoenixImage.AdmissionTest do
     controller = Process.whereis(Admission)
     observe_messages(controller)
 
+    max_label = String.duplicate("a", 63)
+    long_host = Enum.join(List.duplicate(max_label, 4), ".")
+
     for source <- [
           "http:/image.png",
           "https:///image.png",
           "http://:#{port}/image.png",
+          "https://./image.png",
+          "https://.example.com/image.png",
+          "https://images..example.com/image.png",
+          "https://example.com../image.png",
+          "https://#{max_label}a.example/image.png",
+          "https://#{long_host}/image.png",
           "http://user:password@#{host}:#{port}/image.png",
           "http://@#{host}:#{port}/image.png",
           "http://#{host}\\:#{port}/image.png",
@@ -147,6 +156,9 @@ defmodule PhoenixImage.AdmissionTest do
     end
 
     assert plug("https://cdn.example.com:443").status == 403
+    assert plug("https://cdn.example.com.").status == 403
+    assert plug("http://localhost").status == 403
+    assert plug("http://image_store").status == 403
     assert plug("http://[::1]:80").status == 403
     refute_received {:upstream, _, _}
   end

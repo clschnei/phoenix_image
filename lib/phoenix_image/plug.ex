@@ -243,7 +243,13 @@ defmodule PhoenixImage.Plug do
     match?({:ok, _}, :inet.parse_ipv6strict_address(address))
   end
 
-  defp valid_source_host?(_host), do: true
+  defp valid_source_host?(host) do
+    name = String.replace_suffix(host, ".", "")
+
+    # Keep the authority regex's reg-name characters for local names.
+    byte_size(name) <= 253 and
+      Enum.all?(String.split(name, "."), &(byte_size(&1) in 1..63))
+  end
 
   defp validate_allowed_host(%URI{host: nil}, _conn, _opts),
     do: {:error, {:bad_request, "src must include a host"}}
