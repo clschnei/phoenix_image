@@ -192,7 +192,7 @@ defmodule PhoenixImage.Plug do
         # URI.parse/1 can discard malformed ports and silently use the default.
         with :ok <- validate_source_authority(authority) do
           uri = URI.parse(source)
-          uri = if uri.scheme, do: uri, else: URI.merge(base_url(conn), uri)
+          uri = if uri.scheme, do: uri, else: URI.merge(URI.parse(base_url(conn)), uri)
           validate_allowed_host(uri, conn, opts)
         end
 
