@@ -91,6 +91,87 @@ defmodule PhoenixImage.AdmissionTest do
              :sys.get_state(Admission)
   end
 
+  @tag :source_authority
+  test "rejects invalid authorities before admission or upstream requests", %{url: url} do
+    %{host: host, port: port} = URI.parse(url)
+    controller = Process.whereis(Admission)
+    observe_messages(controller)
+
+    max_label = String.duplicate("a", 63)
+    long_host = Enum.join(List.duplicate(max_label, 4), ".")
+
+    for source <- [
+          "http:/image.png",
+          "https:///image.png",
+          "http://:#{port}/image.png",
+          "https://./image.png",
+          "https://.example.com/image.png",
+          "https://images..example.com/image.png",
+          "https://example.com../image.png",
+          "https://#{max_label}a.example/image.png",
+          "https://#{long_host}/image.png",
+          "http://user:password@#{host}:#{port}/image.png",
+          "http://@#{host}:#{port}/image.png",
+          "http://#{host}\\:#{port}/image.png",
+          "http://#{host} :#{port}/image.png",
+          "http://#{host}%40:#{port}/image.png",
+          "http://[#{host}]:#{port}/image.png",
+          "http://[::1:#{port}/image.png",
+          "http://[::1]suffix:#{port}/image.png",
+          "http://::1:#{port}/image.png",
+          "http://#{host}:/image.png",
+          "http://#{host}:+#{port}/image.png",
+          "http://#{host}:-1/image.png",
+          "http://#{host}:0/image.png",
+          "http://#{host}:65536/image.png",
+          "http://#{host}:#{String.duplicate("9", 100)}/image.png",
+          "http://#{host}:#{port}abc/image.png",
+          "http://#{host}:#{port}:80/image.png",
+          "https://cdn.example.com:abc/image.png",
+          "//#{host}:#{port}abc/image.png"
+        ] do
+      assert plug(source, "").status == 400, "expected HTTP 400 for #{source}"
+    end
+
+    refute_received {:system_input, ^controller, _}
+    refute_received {:upstream, _, _}
+  end
+
+  @tag :source_authority
+  test "fetches an authorized explicit port", %{url: url} do
+    assert plug(url, "/image.png").status == 200
+    assert_receive {:upstream, "/image.png", _}, @timeout
+
+    %{host: host, port: port} = URI.parse(url)
+    assert plug("HTTP://#{host}:000#{port}", "/another.png?label=a@b").status == 200
+    assert_receive {:upstream, "/another.png", _}, @timeout
+
+    assert plug("//#{host}:#{port}", "/scheme-relative.png").status == 200
+    assert_receive {:upstream, "/scheme-relative.png", _}, @timeout
+  end
+
+  @tag :source_authority
+  @tag start_app: false
+  test "accepts valid default and explicit ports before applying host policy" do
+    for authority <- ["127.0.0.1", "127.0.0.1:80", "127.0.0.1:1", "127.0.0.1:65535"] do
+      assert plug("http://#{authority}").status == 503
+    end
+
+    for source <- [
+          "https://127.0.0.1",
+          "https://127.0.0.1:443"
+        ] do
+      assert plug(source).status == 503
+    end
+
+    assert plug("https://cdn.example.com:443").status == 403
+    assert plug("https://cdn.example.com.").status == 403
+    assert plug("http://localhost").status == 403
+    assert plug("http://image_store").status == 403
+    assert plug("http://[::1]:80").status == 403
+    refute_received {:upstream, _, _}
+  end
+
   test "success and handled errors stop the image pipeline", %{url: url} do
     success = plug(url)
     assert %{status: 200, halted: true, resp_body: <<137, "PNG", _::binary>>} = success

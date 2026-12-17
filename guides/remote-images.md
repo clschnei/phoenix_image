@@ -32,8 +32,16 @@ The checks happen at different times:
 | Symptom | What to check |
 | --- | --- |
 | `ArgumentError` while rendering | The component requires every absolute URL's host in its list, even for your app's own host. A per-image `allowed_hosts` replaces the configured list. |
+| HTTP 400 | Check the source URL syntax, including its host, port and absence of userinfo. |
 | HTTP 403 fetching the image | The Plug permits its request host plus hosts in its own list. Component settings cannot grant the endpoint access. |
 | HTTP 404 | Check the source URL directly from the server. |
+
+An HTTP(S) URL needs an ASCII hostname, an IPv4 address or a bracketed IPv6
+address. Use the Punycode form for internationalized hostnames.
+Omit the port to use the scheme's default (`80` for HTTP, `443` for HTTPS).
+An explicit port must contain only decimal digits and be in `1..65535`. The
+Plug rejects malformed authorities and userinfo (such as `user:password@`)
+before starting optimization or making an upstream request.
 
 Use exact hostnames without schemes, paths or ports. The Plug compares hosts,
 not ports. Only accept trusted request hosts at your proxy or endpoint. Avoid
