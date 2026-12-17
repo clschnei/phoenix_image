@@ -4,7 +4,7 @@ defmodule PhoenixImage.Optimizer do
 
   Use `process/2` when you need the image in memory, for example to save
   a thumbnail during an import. Supply a trusted absolute HTTP(S) URL.
-  The host checks and relative URL resolution in `PhoenixImage.Plug` do
+  The origin checks and relative URL resolution in `PhoenixImage.Plug` do
   not apply to direct calls.
 
   All calls share a per-BEAM-node admission controller. The `:phx_image`

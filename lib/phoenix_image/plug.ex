@@ -4,28 +4,33 @@ defmodule PhoenixImage.Plug do
 
   Mount outside an aliased Phoenix router scope:
 
-      get "/images/optimize", PhoenixImage.Plug, []
+      get "/images/optimize", PhoenixImage.Plug, origin: "https://www.example.com"
 
   For example, `GET /images/optimize?src=/images/logo.png&w=320` returns
   WebP up to 320 pixels wide. Root-relative sources are fetched over HTTP
-  using the request scheme, host and port. Encode URLs containing their own
+  using the configured `:origin`. Encode URLs containing their own
   query with `URI.encode_query/1`; see [remote images](guides/remote-images.md).
 
   ## Plug Options
 
   - `:cache_control` - response cache header
     (default: `"public, max-age=31536000, immutable"`).
-  - `:allowed_hosts` - list of additional hosts allowed for absolute `src`
-    values (default `[]`). Same-host requests are always allowed. `:any`
-    permits arbitrary hosts and is unsuitable for public endpoints.
+  - `:origin` - trusted HTTP(S) origin for resolving root-relative sources.
+    Absolute sources at this origin are also allowed. Defaults to `nil`.
+  - `:allowed_origins` - additional HTTP(S) origins allowed for absolute sources,
+    defaulting to `[]`.
   - `:allowed_widths`, `:allowed_heights` - lists of allowed requested dimensions
     in pixels (integers from 1 to 8192).
   - `:allowed_qualities` - list of allowed output qualities (integers from 1 to 100).
   - `:allowed_formats` - list of allowed output format atoms (`:webp`, `:avif`, `:jpg`, `:png`).
 
-  Omit an allowlist option to leave that parameter unrestricted by the route.
-  An empty list allows no values for that parameter. Invalid lists or entries
-  raise `ArgumentError` at Plug initialization.
+  An origin includes the scheme, host and port, without a path other than `/`,
+  query, fragment or userinfo. The Plug does not derive trust from the incoming
+  request. With neither origin option configured, no sources are allowed.
+
+  Omit a variant allowlist option to leave that parameter unrestricted by the
+  route. An empty list allows no values for that parameter. Invalid lists or
+  entries raise `ArgumentError` at Plug initialization.
 
   ## Query Params
 
@@ -57,7 +62,7 @@ defmodule PhoenixImage.Plug do
   - `200` with optimized binary body, output `Content-Type` and `Cache-Control`.
     May include `x-phoenix-image-upscale: skipped` when enlargement was clamped.
   - `400` invalid parameters.
-  - `403` disallowed source host or transformation variant.
+  - `403` disallowed source origin or transformation variant.
   - `404` source not found upstream.
   - `413` limits exceeded or `415` unsupported input (protected modes).
   - `422` unreadable image or invalid image metadata.
@@ -88,7 +93,7 @@ defmodule PhoenixImage.Plug do
     allowed_qualities: @quality_range,
     allowed_formats: Map.values(@formats)
   ]
-  @source_authority ~r/\A(?:https?:)?\/\/([^\/?#]*)/i
+  @source_authority ~r/\Ahttps?:\/\/([^\/?#]*)/i
   @host_and_port ~r/\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?\z/
   @internal_error {500, "Image optimization failed"}
   @error_responses %{
@@ -110,7 +115,31 @@ defmodule PhoenixImage.Plug do
 
   @impl true
   def init(opts) do
-    for {key, values} <- Keyword.take(opts, Keyword.keys(@variant_allowlists)) do
+    if Keyword.has_key?(opts, :allowed_hosts) do
+      raise ArgumentError,
+            "PhoenixImage.Plug no longer accepts :allowed_hosts; use :origin and :allowed_origins"
+    end
+
+    origin =
+      case opts[:origin] do
+        nil -> nil
+        source -> parse_configured_origin!(source, :origin)
+      end
+
+    allowed_origins = Keyword.get(opts, :allowed_origins, [])
+
+    unless is_list(allowed_origins) do
+      raise ArgumentError, "PhoenixImage.Plug :allowed_origins must be a list of HTTP(S) origins"
+    end
+
+    allowed_origins =
+      Enum.map(allowed_origins, &parse_configured_origin!(&1, :allowed_origins))
+
+    allowed_origins = if origin, do: [origin | allowed_origins], else: allowed_origins
+
+    variant_opts = Keyword.take(opts, Keyword.keys(@variant_allowlists))
+
+    for {key, values} <- variant_opts do
       allowed = Keyword.fetch!(@variant_allowlists, key)
 
       unless valid_allowlist?(values, allowed) do
@@ -119,17 +148,21 @@ defmodule PhoenixImage.Plug do
       end
     end
 
-    opts
-    |> Keyword.put_new(:cache_control, @default_cache_control)
-    |> Keyword.put_new(:allowed_hosts, [])
+    %{
+      cache_control: opts[:cache_control] || @default_cache_control,
+      origin: origin,
+      allowed_origins: MapSet.new(allowed_origins, &origin_key/1),
+      variants: variant_opts
+    }
   end
 
   @impl true
-  def call(conn, opts) do
-    conn = fetch_query_params(conn)
-    cache_control = opts[:cache_control] || @default_cache_control
+  def call(conn, opts) when is_list(opts), do: call(conn, init(opts))
 
-    with {:ok, source, process_opts} <- validate_params(conn, conn.query_params, opts),
+  def call(conn, %{cache_control: cache_control} = opts) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, source, process_opts} <- validate_params(conn.query_params, opts),
          {:ok, binary, mime_type, meta} <- PhoenixImage.Optimizer.process(source, process_opts) do
       conn
       |> maybe_put_upscale_header(meta)
@@ -161,17 +194,17 @@ defmodule PhoenixImage.Plug do
     end
   end
 
-  defp validate_params(conn, %{"src" => source} = params, opts) do
+  defp validate_params(%{"src" => source} = params, %{variants: variants} = opts) do
     with {:ok, width} <- parse_dimension("Width (w)", params["w"]),
          {:ok, height} <- parse_dimension("Height (h)", params["h"]),
          {:ok, quality} <- parse_quality(params["q"]),
          {:ok, format} <- parse_format(params["f"]),
          {:ok, upscale} <- parse_upscale(params["upscale"]),
-         {:ok, source_uri} <- normalize_source(source, conn, opts),
-         :ok <- allow_variant(width, opts[:allowed_widths], "w"),
-         :ok <- allow_variant(height, opts[:allowed_heights], "h"),
-         :ok <- allow_variant(quality, opts[:allowed_qualities], "q"),
-         :ok <- allow_variant(format, opts[:allowed_formats], "f") do
+         {:ok, source_uri} <- normalize_source(source, opts),
+         :ok <- allow_variant(width, variants[:allowed_widths], "w"),
+         :ok <- allow_variant(height, variants[:allowed_heights], "h"),
+         :ok <- allow_variant(quality, variants[:allowed_qualities], "q"),
+         :ok <- allow_variant(format, variants[:allowed_formats], "f") do
       options =
         [
           quality: quality,
@@ -186,7 +219,7 @@ defmodule PhoenixImage.Plug do
     end
   end
 
-  defp validate_params(_conn, _params, _opts),
+  defp validate_params(_params, _opts),
     do: {:error, {:bad_request, "Missing 'src' parameter"}}
 
   defp valid_allowlist?([], _allowed), do: true
@@ -247,32 +280,76 @@ defmodule PhoenixImage.Plug do
     end
   end
 
-  defp normalize_source(source, conn, opts) when is_binary(source) do
+  defp normalize_source("//" <> _, _opts), do: invalid_source()
+
+  defp normalize_source("/" <> _ = source, %{origin: origin}) do
+    case URI.new(source) do
+      {:ok, %URI{scheme: nil, host: nil} = relative} when not is_nil(origin) ->
+        {:ok, origin |> URI.merge(relative) |> URI.to_string()}
+
+      {:ok, %URI{scheme: nil, host: nil}} ->
+        forbidden_origin()
+
+      _ ->
+        invalid_source()
+    end
+  end
+
+  defp normalize_source(source, %{allowed_origins: allowed_origins}) do
+    with {:ok, uri} <- parse_absolute_source(source) do
+      if MapSet.member?(allowed_origins, origin_key(uri)) do
+        {:ok, URI.to_string(uri)}
+      else
+        forbidden_origin()
+      end
+    end
+  end
+
+  defp parse_configured_origin!(source, option) do
+    case parse_absolute_source(source) do
+      {:ok, %URI{path: path, query: nil, fragment: nil} = uri} when path in [nil, "/"] ->
+        uri
+
+      _ ->
+        raise ArgumentError,
+              "PhoenixImage.Plug :#{option} must use HTTP(S) origins " <>
+                "without a path, query, fragment or userinfo"
+    end
+  end
+
+  defp parse_absolute_source(source) when is_binary(source) do
     case Regex.run(@source_authority, source, capture: :all_but_first) do
       [authority] ->
         # URI.parse/1 can discard malformed ports and silently use the default.
         with :ok <- validate_source_authority(authority) do
-          uri = URI.parse(source)
-          uri = if uri.scheme, do: uri, else: URI.merge(URI.parse(base_url(conn)), uri)
-          validate_allowed_host(uri, conn, opts)
+          case URI.parse(source) do
+            %URI{host: host} = uri when is_binary(host) -> {:ok, uri}
+            _ -> invalid_source()
+          end
         end
 
       nil ->
-        normalize_relative_source(source, conn, opts)
+        invalid_source()
     end
   end
 
-  defp normalize_source(_source, _conn, _opts),
+  defp parse_absolute_source(_source), do: invalid_source()
+
+  defp invalid_source,
     do: {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
 
-  defp normalize_relative_source("/" <> _ = source, conn, opts) do
-    base_url(conn)
-    |> URI.merge(source)
-    |> validate_allowed_host(conn, opts)
+  defp forbidden_origin, do: {:error, {:forbidden, "src origin not allowed"}}
+
+  defp origin_key(%URI{scheme: scheme, host: host, port: port}) do
+    {scheme, normalized_host(host), port}
   end
 
-  defp normalize_relative_source(_source, _conn, _opts),
-    do: {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
+  defp normalized_host(host) do
+    case :inet.parse_ipv6strict_address(String.to_charlist(host)) do
+      {:ok, address} -> address
+      {:error, :einval} -> String.downcase(host, :ascii)
+    end
+  end
 
   defp validate_source_authority(authority) do
     cond do
@@ -315,20 +392,6 @@ defmodule PhoenixImage.Plug do
       Enum.all?(String.split(name, "."), &(byte_size(&1) in 1..63))
   end
 
-  defp validate_allowed_host(%URI{host: nil}, _conn, _opts),
-    do: {:error, {:bad_request, "src must include a host"}}
-
-  defp validate_allowed_host(%URI{host: host} = uri, conn, opts) do
-    allowed_hosts = Keyword.get(opts, :allowed_hosts, [])
-
-    if allowed_hosts == :any or host == conn.host or
-         Enum.any?(allowed_hosts, &(to_string(&1) == host)) do
-      {:ok, URI.to_string(uri)}
-    else
-      {:error, {:forbidden, "src host not allowed"}}
-    end
-  end
-
   defp maybe_put(opts, _key, nil), do: opts
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
 
@@ -336,11 +399,4 @@ defmodule PhoenixImage.Plug do
     do: put_resp_header(conn, "x-phoenix-image-upscale", "skipped")
 
   defp maybe_put_upscale_header(conn, _meta), do: conn
-
-  defp base_url(conn) do
-    scheme = Atom.to_string(conn.scheme)
-    default_port = if conn.scheme == :https, do: 443, else: 80
-    port_part = if conn.port != default_port, do: ":#{conn.port}", else: ""
-    "#{scheme}://#{conn.host}#{port_part}"
-  end
 end

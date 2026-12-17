@@ -1,6 +1,6 @@
 import Config
 
-config :demo, :optimizer_allowed_hosts, :any
+config :demo, :optimizer_origin, "http://localhost:4000"
 
 # For development, we disable any cache and enable
 # debugging and code reloading.
@@ -9,7 +9,6 @@ config :demo, :optimizer_allowed_hosts, :any
 # watchers to your application. For example, we can use it
 # to bundle .js and .css sources.
 config :demo, DemoWeb.Endpoint,
-  # The development optimizer accepts source URLs from any host.
   http: [ip: {127, 0, 0, 1}],
   check_origin: false,
   code_reloader: true,

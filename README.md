@@ -48,7 +48,7 @@ Add this route in `lib/my_app_web/router.ex`, **outside** any scope aliased
 to `MyAppWeb`. The path matches the component's default.
 
 ```elixir
-get "/images/optimize", PhoenixImage.Plug, []
+get "/images/optimize", PhoenixImage.Plug, origin: "http://localhost:4000"
 ```
 
 Place a JPEG at `priv/static/images/landscape.jpg`. Start your app with
@@ -59,8 +59,10 @@ Then request a WebP up to 400 pixels wide:
 curl -f 'http://localhost:4000/images/optimize?src=/images/landscape.jpg&w=400' -o landscape.webp
 ```
 
-The server must be able to reach the source URL itself. If you only need
-the HTTP endpoint, you're ready to use it.
+Set `:origin` to an HTTP(S) origin your application can reach. In production
+this can be an internal address selected by your application. Root-relative
+sources always use that configured origin, regardless of the incoming request
+or proxy headers. If you only need the HTTP endpoint, you're ready to use it.
 
 ### 2. Import the component
 
@@ -90,8 +92,9 @@ entirely by CSS, use `fill={true}` instead of both dimensions.
 
 ## Before deploying
 
-- **Remote images:** For a CDN, [allow the host in both the component and Plug](guides/remote-images.md).
-  Keep the list limited to trusted sources.
+- **Remote images:** [Allow the CDN's exact origin in the Plug and its host in the component](guides/remote-images.md).
+  The Plug denies sources by default. If upgrading from Plug `:allowed_hosts`,
+  see the [migration guide](guides/remote-images.md#migrate-plug-configuration).
 - **Caching:** Successful responses default to `public, max-age=31536000, immutable`.
   Use versioned URLs for changing assets. Browsers and CDNs cache the result;
   PhoenixImage doesn't store transformed files.
