@@ -48,6 +48,7 @@ The checks happen at different times:
 | HTTP 400 | Use an absolute HTTP(S) URL with a valid host and port and no userinfo, or a root-relative path starting with a single `/`. Scheme-relative references such as `//cdn.example.com/photo.jpg` are rejected. |
 | HTTP 403 fetching the image | For root-relative paths, set `:origin`. For absolute URLs, match `:origin` or an entry in `:allowed_origins`. Component settings cannot grant fetch access. |
 | HTTP 404 | Check the source URL directly from the server. |
+| HTTP 502 from a redirecting source | Use the final image URL and configure its origin for the Plug. |
 
 An HTTP(S) URL needs an ASCII hostname, an IPv4 address or a bracketed IPv6
 address. Use the Punycode form for internationalized hostnames.
@@ -63,13 +64,16 @@ match, and an explicit default port matches an omitted port. Other schemes,
 hosts and ports are distinct. For example, `https://cdn.example.com` does not
 allow `http://cdn.example.com`, `https://cdn.example.com:8443` or a subdomain.
 
-Private and loopback destinations follow the same exact-origin policy for
-initial source URLs. Only configure services you intend the Plug to reach
+Private and loopback destinations follow the same exact-origin policy.
+Only configure services you intend the Plug to reach
 with user-selected paths. You are responsible for trusting the DNS resolution
 of configured names; the Plug matches origin names and does not verify or pin
-the resolved addresses. Static mode can follow redirects, so trust the
-configured services' redirect behavior too.
-[Protected modes](resource-protection.md) reject redirects.
+the resolved addresses.
+
+Static, protected and adaptive modes all reject upstream redirects (HTTP 301,
+302, 303, 307 and 308), even to the same origin or URL. The Plug returns HTTP
+502, and direct optimizer calls return `{:error, :fetch_failed}`. Use a source
+URL that serves the image directly.
 
 When calling `PhoenixImage.Optimizer.process/2` directly, supply a trusted
 absolute source URL. The Plug's origin policy and the component's rendering
