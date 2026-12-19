@@ -15,6 +15,14 @@ mix docs --warnings-as-errors
 Dialyzer. Use local fixtures or Bandit for HTTP tests. See the [demo](demo/README.md)
 for browser testing.
 
+## Pull requests
+
+When updating a PR branch, fetch and rebase it onto the latest tip of its
+base branch (`main` for standalone PRs, or the parent branch for stacked
+PRs). Do not merge the base branch into the PR branch. If the branch is
+already published, coordinate with anyone sharing it and push the rebased
+branch with `--force-with-lease` against the remote tip you verified.
+
 ## Compatibility
 
 GitHub Actions compiles and runs the test suite with the checked-in lockfile on
