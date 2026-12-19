@@ -36,6 +36,7 @@ The `PhoenixImage.Plug` expects the following query parameters:
 `/images/optimize?src=/images/photo.jpg&w=800&f=webp`
 
 ## Development Conventions
+- **Pull request branches:** Rebase onto the latest PR base branch. Do not merge the base into the PR branch. Follow the [pull request workflow](CONTRIBUTING.md#pull-requests).
 - **Processing Logic:** Preserves aspect ratio and fits inside the requested box without cropping.
 - **Caching:** Automatically sets `Cache-Control: public, max-age=31536000, immutable` for successful responses.
 - **Error Handling:** See `PhoenixImage.Plug` for HTTP status codes and `PhoenixImage.Optimizer` for direct call errors.
