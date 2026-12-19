@@ -17,7 +17,7 @@ for browser testing.
 
 ## Compatibility
 
-GitLab CI compiles and runs the test suite with the checked-in lockfile on
+GitHub Actions compiles and runs the test suite with the checked-in lockfile on
 Elixir 1.17.3 / OTP 27.3.4.21 and Elixir 1.20.4 / OTP 29.1.2. On the minimum
 toolchain, `minimum_consumer` resolves dependencies in a fresh Mix project,
 compiles, and starts `:phx_image`. The current toolchain also runs `latest_deps`,
@@ -39,7 +39,8 @@ exercises all four output encoders.
 Keep setup in the README, contracts and specs beside public functions, and
 longer explanations in `guides/`. Register new guides in `mix.exs`. Use
 doctests for deterministic examples and integration tests for image requests.
-Check `doc/index.html` locally. GitLab Pages tracks the default branch;
+Check `doc/index.html` locally. [GitHub Pages](https://clschnei.github.io/phoenix_image/)
+tracks successful CI runs on `main`;
 HexDocs tracks published releases.
 
 Record user-visible changes under Unreleased in `CHANGELOG.md`. Before
@@ -66,15 +67,20 @@ images under deployment quotas before tuning.
 ## Releasing
 
 CI checks the package and docs with `mix hex.publish --dry-run --yes` on
-branches, merge requests and tags. A protected `vMAJOR.MINOR.PATCH` tag
-matching `mix.exs` publishes both to Hex after checks pass.
+pull requests, pushes to `main`, and tags. For a branch without a pull
+request, run **CI** manually from the Actions tab. A protected
+`vMAJOR.MINOR.PATCH` tag on `main` matching `mix.exs` publishes both to Hex
+after checks pass.
 
-One-time GitLab setup:
+One-time GitHub setup:
 
-1. Protect `v*` tags and restrict tag creation to release maintainers.
-2. Add `HEX_API_KEY` as a masked, hidden, protected CI/CD variable, ideally
-   scoped to the `hex` environment. Give the key only `api:read` and
-   `publish:phx_image` permissions and set an expiration.
+1. Apply a tag ruleset to `v*` tags and restrict tag creation to release
+   maintainers.
+2. Restrict the `hex` environment to `v*` tags and add `HEX_API_KEY` as an
+   environment secret. Give the key only `api:read` and `publish:phx_image`
+   permissions and set an expiration.
+3. Select GitHub Actions as the Pages source and restrict the `github-pages`
+   environment to `main`.
 
 After merging the version bump, run this on the up-to-date default branch:
 

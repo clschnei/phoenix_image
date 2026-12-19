@@ -2,7 +2,7 @@
 
 [![Hex version](https://img.shields.io/hexpm/v/phx_image.svg)](https://hex.pm/packages/phx_image)
 [![HexDocs](https://img.shields.io/badge/docs-HexDocs-blue.svg)](https://hexdocs.pm/phx_image/)
-[![CI](https://gitlab.com/clschnei/phoenix_image/badges/main/pipeline.svg)](https://gitlab.com/clschnei/phoenix_image/-/pipelines)
+[![CI](https://github.com/clschnei/phoenix_image/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/clschnei/phoenix_image/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
 
 Serve responsive images from Phoenix without generating thumbnails ahead of time.

@@ -66,10 +66,10 @@ defmodule PhoenixImage.MixProject do
       files: ~w(lib guides mix.exs README.md CHANGELOG.md LICENSE .formatter.exs),
       licenses: ["Apache-2.0"],
       links: %{
-        "GitLab" => "https://gitlab.com/clschnei/phoenix_image",
+        "GitHub" => "https://github.com/clschnei/phoenix_image",
         "Documentation" => "https://hexdocs.pm/phx_image/",
-        "Changelog" => "https://gitlab.com/clschnei/phoenix_image/-/blob/main/CHANGELOG.md",
-        "Issues" => "https://gitlab.com/clschnei/phoenix_image/-/issues"
+        "Changelog" => "https://github.com/clschnei/phoenix_image/blob/main/CHANGELOG.md",
+        "Issues" => "https://github.com/clschnei/phoenix_image/issues"
       },
       maintainers: ["clschnei"]
     ]
@@ -92,8 +92,8 @@ defmodule PhoenixImage.MixProject do
         Guides: ~r/^guides\//
       ],
       filter_modules: ~r/^Elixir\.PhoenixImage(\.|$)/,
-      source_ref: System.get_env("CI_COMMIT_SHA", "v#{@version}"),
-      source_url: "https://gitlab.com/clschnei/phoenix_image"
+      source_ref: System.get_env("GITHUB_SHA", "v#{@version}"),
+      source_url: "https://github.com/clschnei/phoenix_image"
     ]
   end
 end
