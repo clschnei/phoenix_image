@@ -12,6 +12,103 @@ The same limits apply to `PhoenixImage.Plug` and `PhoenixImage.Optimizer`.
 **Since v0.4.0:** `:protected` and `:adaptive` are opt-in modes with
 [telemetry](telemetry.md). Static concurrency remains the default.
 
+## Recommended production configuration
+
+Start with `:protected` in production. It sets fixed limits per BEAM node
+for inputs, retained downloads and processing. The example uses short queues
+and a 5 MiB limit per source; tune the values for your sources and node size.
+
+```elixir
+# config/runtime.exs
+import Config
+
+config :phx_image,
+  mode: :protected,
+  input_limits: [
+    max_bytes: 5_242_880,
+    max_pixels: 6_000_000,
+    max_dimension: 4096,
+    max_output_dimension: 2048,
+    probe_bytes: 262_144,
+    fetch_timeout: 3_000
+  ],
+  fetch: [
+    max_concurrent: 2,
+    max_queued: 8,
+    queue_timeout: 750,
+    retained_bytes: 16_777_216
+  ],
+  processing: [
+    max_concurrent: 2,
+    max_queued: 4,
+    queue_timeout: 1_250,
+    memory_budget: 268_435_456
+  ]
+
+config :phx_image, :image_component,
+  device_sizes: [640, 750, 828, 1080, 1200, 1920, 2048]
+```
+
+This reserves up to 16 MiB for source payloads and 256 MiB for **estimated**
+processing memory on each node. Leave headroom for the BEAM, native libvips
+allocations, responses and other work. The processing budget is an admission
+limit, not a cap on peak resident memory. In this example, the two queue
+waits and fetch deadline add up to five seconds; configure your reverse
+proxy and any other request timeouts to allow that plus expected processing
+and response time. Active processing has no deadline.
+
+The `device_sizes` override keeps `fill` and nonempty `sizes` candidates
+within the 2048-pixel output limit by dropping the default `3840w`
+candidate. The standard `image_sizes` already fit this limit, but fixed-size
+images also include their explicit `width` as a candidate. If you customize
+either width list, keep its entries within your output limit. Keep both
+explicit fallback dimensions within the limit as well.
+
+Each `srcset` request specifies only a width. Protected mode also checks the
+height derived from the source aspect ratio before resizing, so a portrait
+image may need smaller candidate widths even when the requested width is
+within the limit. A `fill` fallback URL has no dimensions and requests the
+original size; both source dimensions must fit the output limit for that URL.
+Check the widths and fallback URLs against the aspect ratios and sizes you serve.
+
+Configure the Plug separately in your router, outside an aliased scope.
+Replace these example origins with exact destinations the app can reach,
+and omit `:allowed_origins` if you don't fetch from a separate CDN:
+
+```elixir
+get "/images/optimize", PhoenixImage.Plug,
+  origin: "https://assets.example.com",
+  allowed_origins: ["https://cdn.example.com"]
+```
+
+Root-relative paths resolve against `:origin` even behind a reverse proxy.
+Neither the incoming host nor forwarded headers choose the fetch target.
+Use HTTPS for production fetches over untrusted networks with a hostname and
+certificate the app can validate. Client-facing TLS termination at a proxy
+doesn't secure the separate fetch from the app to the origin. Choose a source
+service serving public assets directly; every mode rejects upstream redirects,
+including HTTP-to-HTTPS redirects. See [remote images](remote-images.md) for
+origin matching and proxy deployments.
+
+Before rolling out, check that sources are single-image JPEG, PNG or WebP.
+AVIF is available as an output if supported by your libvips build, but is not a
+protected or adaptive input. Restart a canary node with the new configuration
+and try a supported image (200), an oversized source (413) and an unsupported
+input (415) through the Plug. Request a generated responsive candidate URL
+(for example, `2048w` for a landscape image) and its fallback `src`; confirm
+both return 200. Include portrait or `fill` images if you serve them.
+Check [telemetry](telemetry.md) and the node's memory under representative
+load before restarting the remaining nodes.
+To roll back, remove `mode` or set `mode: :static` and restart the affected nodes.
+Keep the configured origins in place.
+
+For rollout checks, bypass the CDN cache or use uncached optimizer URLs so
+requests exercise the new settings. Successful responses are public and
+immutable for a year by default. Use versioned sources and keep the full query
+string in the CDN cache key, including the source URL and transform parameters.
+Use a shorter `:cache_control` lifetime for mutable public assets and avoid
+caching optimizer error responses at the proxy.
+
 ## Static concurrency
 
 ```elixir
@@ -53,7 +150,7 @@ time to stop.
 
 To enable protection with defaults, add `config :phx_image, mode: :protected`
 to your application configuration and restart. Check source compatibility first:
-these modes accept single-image JPEG, PNG and WebP inputs and reject redirects.
+these modes accept single-image JPEG, PNG and WebP inputs.
 For example, AVIF is still an output option but cannot be used as an input.
 
 Start with `:protected` for fixed stage limits. Change `mode` to `:adaptive`
