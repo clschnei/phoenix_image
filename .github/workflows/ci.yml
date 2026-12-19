@@ -180,6 +180,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - *setup_mix
+      - run: mix deps.get --check-locked
       - name: Verify release commit and version
         run: |
           if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
@@ -191,8 +193,6 @@ jobs:
             echo "Release tag $GITHUB_REF_NAME must match the mix.exs version ($expected_tag)." >&2
             exit 1
           fi
-      - *setup_mix
-      - run: mix deps.get --check-locked
       - name: Publish package and docs to Hex
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}

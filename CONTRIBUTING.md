@@ -74,8 +74,8 @@ after checks pass.
 
 One-time GitHub setup:
 
-1. Apply a tag ruleset to `v*` tags and restrict tag creation to release
-   maintainers.
+1. Apply tag rulesets to `v*` tags: restrict creation to release maintainers
+   and block updates and deletion.
 2. Restrict the `hex` environment to `v*` tags and add `HEX_API_KEY` as an
    environment secret. Give the key only `api:read` and `publish:phx_image`
    permissions and set an expiration.

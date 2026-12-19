@@ -109,8 +109,8 @@ entirely by CSS, use `fill={true}` instead of both dimensions.
 - [Published API reference](https://hexdocs.pm/phx_image/api-reference.html) — component attributes, HTTP parameters and direct Elixir calls.
 - [Changelog](CHANGELOG.md) — check which features are in your release.
 
-Try the [demo app](https://gitlab.com/clschnei/phoenix_image/-/tree/main/demo)
-with its bundled image, or see [Contributing](https://gitlab.com/clschnei/phoenix_image/-/blob/main/CONTRIBUTING.md)
+Try the [demo app](https://github.com/clschnei/phoenix_image/tree/main/demo)
+with its bundled image, or see [Contributing](https://github.com/clschnei/phoenix_image/blob/main/CONTRIBUTING.md)
 for local checks and releases.
 
 ## License
