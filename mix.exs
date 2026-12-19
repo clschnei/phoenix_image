@@ -31,7 +31,7 @@ defmodule PhoenixImage.MixProject do
   def application do
     [
       mod: {PhoenixImage.Application, []},
-      extra_applications: [:logger]
+      extra_applications: [:logger, :crypto]
     ]
   end
 

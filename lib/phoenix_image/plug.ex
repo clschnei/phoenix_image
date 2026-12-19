@@ -23,6 +23,10 @@ defmodule PhoenixImage.Plug do
     in pixels (integers from 1 to 8192).
   - `:allowed_qualities` - list of allowed output qualities (integers from 1 to 100).
   - `:allowed_formats` - list of allowed output format atoms (`:webp`, `:avif`, `:jpg`, `:png`).
+  - `:signing` - `{module, function}` for a runtime signing key provider.
+    Omit to keep the route unsigned. Signature failures return `403`.
+    Signed routes use `private, no-store` regardless of `:cache_control`.
+    See [remote images](guides/remote-images.md).
 
   An origin includes the scheme, host and port, without a path other than `/`,
   query, fragment or userinfo. The Plug does not derive trust from the incoming
@@ -77,6 +81,8 @@ defmodule PhoenixImage.Plug do
   Upstream and image processing error bodies do not include internal diagnostics.
   """
   import Plug.Conn
+
+  alias PhoenixImage.Signing
 
   @behaviour Plug
   @default_cache_control "public, max-age=31536000, immutable"
@@ -148,20 +154,38 @@ defmodule PhoenixImage.Plug do
       end
     end
 
+    signing = opts[:signing]
+
     %{
       cache_control: opts[:cache_control] || @default_cache_control,
       origin: origin,
       allowed_origins: MapSet.new(allowed_origins, &origin_key/1),
-      variants: variant_opts
+      variants: variant_opts,
+      signing: if(is_nil(signing), do: nil, else: Signing.provider!(signing))
     }
   end
 
   @impl true
   def call(conn, opts) when is_list(opts), do: call(conn, init(opts))
 
-  def call(conn, %{cache_control: cache_control} = opts) do
-    conn = fetch_query_params(conn)
+  def call(conn, %{signing: provider} = opts) when not is_nil(provider) do
+    conn =
+      register_before_send(conn, &put_resp_header(&1, "cache-control", "private, no-store"))
 
+    case Signing.verify(conn.request_path, conn.query_string, provider) do
+      {:ok, params} ->
+        optimize(%{conn | query_params: params}, opts)
+
+      {:error, :invalid_signature} ->
+        conn
+        |> send_resp(403, "Forbidden: invalid image signature")
+        |> halt()
+    end
+  end
+
+  def call(conn, %{cache_control: _} = opts), do: conn |> fetch_query_params() |> optimize(opts)
+
+  defp optimize(conn, %{cache_control: cache_control} = opts) do
     with {:ok, source, process_opts} <- validate_params(conn.query_params, opts),
          {:ok, binary, mime_type, meta} <- PhoenixImage.Optimizer.process(source, process_opts) do
       conn

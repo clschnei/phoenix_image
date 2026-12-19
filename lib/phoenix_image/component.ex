@@ -9,11 +9,14 @@ if Code.ensure_loaded?(Phoenix.Component) do
         import PhoenixImage.Component, only: [image: 1]
 
     Configure `:optimize_path`, `:device_sizes`, `:image_sizes` and
-    `:allowed_hosts` under `config :phx_image, :image_component`.
+    `:allowed_hosts` under `config :phx_image, :image_component`. Set `:signing`
+    to sign optimizer URLs and `:signature_ttl` for an optional lifetime in seconds.
     See [responsive images](guides/responsive-images.md) for defaults and
     [remote images](guides/remote-images.md) for host configuration.
     """
     use Phoenix.Component
+
+    alias PhoenixImage.Signing
 
     @default_device_sizes [640, 750, 828, 1080, 1200, 1920, 2048, 3840]
     @default_image_sizes [16, 32, 48, 64, 96, 128, 256, 384]
@@ -195,12 +198,11 @@ if Code.ensure_loaded?(Phoenix.Component) do
       loading = Map.get(assigns, :loading, "lazy")
       sizes = Map.get(assigns, :sizes)
 
+      url_builder =
+        unless Map.get(assigns, :unoptimized, false), do: optimizer_url_builder(assigns)
+
       source =
-        if Map.get(assigns, :unoptimized, false) do
-          src
-        else
-          optimize_url(src, width, height, assigns)
-        end
+        if url_builder, do: optimize_url(src, width, height, assigns, url_builder), else: src
 
       attrs =
         %{
@@ -212,28 +214,26 @@ if Code.ensure_loaded?(Phoenix.Component) do
           height: if(fill, do: nil, else: height),
           sizes: sizes
         }
-        |> maybe_put_srcset(assigns, fill)
+        |> maybe_put_srcset(assigns, fill, url_builder)
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
         |> Enum.into(%{})
 
       Map.merge(attrs, Map.get(assigns, :rest, %{}))
     end
 
-    defp maybe_put_srcset(attrs, assigns, fill) do
-      if Map.get(assigns, :unoptimized, false) do
-        attrs
-      else
-        widths = srcset_widths(assigns, fill)
+    defp maybe_put_srcset(attrs, _assigns, _fill, nil), do: attrs
 
-        srcset =
-          widths
-          |> Enum.map(fn width ->
-            "#{optimize_url(Map.fetch!(assigns, :src), width, nil, assigns)} #{width}w"
-          end)
-          |> Enum.join(", ")
+    defp maybe_put_srcset(attrs, assigns, fill, url_builder) do
+      src = Map.fetch!(assigns, :src)
 
-        Map.put(attrs, :srcset, srcset)
-      end
+      srcset =
+        assigns
+        |> srcset_widths(fill)
+        |> Enum.map_join(", ", fn width ->
+          "#{optimize_url(src, width, nil, assigns, url_builder)} #{width}w"
+        end)
+
+      Map.put(attrs, :srcset, srcset)
     end
 
     defp srcset_widths(assigns, fill) do
@@ -260,10 +260,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
       end
     end
 
-    defp optimize_url(src, width, height, assigns) do
-      path =
-        Map.get(assigns, :path) || component_config()[:optimize_path] || @default_optimize_path
-
+    defp optimize_url(src, width, height, assigns, url_builder) do
       params =
         %{
           "src" => src,
@@ -276,9 +273,32 @@ if Code.ensure_loaded?(Phoenix.Component) do
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
         |> Enum.into(%{})
 
-      encoded = URI.encode_query(params)
-      path <> "?" <> encoded
+      url_builder.(params)
     end
+
+    defp optimizer_url_builder(assigns) do
+      config = component_config()
+      path = Map.get(assigns, :path) || config[:optimize_path] || @default_optimize_path
+
+      case config[:signing] do
+        nil ->
+          fn params -> path <> "?" <> URI.encode_query(params) end
+
+        provider ->
+          Signing.signer!(path,
+            key_provider: provider,
+            expires_at: signature_expiry(config[:signature_ttl])
+          )
+      end
+    end
+
+    defp signature_expiry(nil), do: nil
+
+    defp signature_expiry(ttl) when is_integer(ttl) and ttl > 0,
+      do: System.system_time(:second) + ttl
+
+    defp signature_expiry(_),
+      do: raise(ArgumentError, "signature_ttl must be a positive integer in seconds")
 
     defp component_config do
       Application.get_env(:phx_image, :image_component, [])

@@ -106,10 +106,101 @@ This keeps `v` inside the source URL. Changing that version also gives the
 optimized image a new cache key. Configure your CDN to include the query
 string in its cache key so widths and formats remain distinct.
 
+## Require signed optimizer URLs
+
+Enable signing on a route to accept only optimizer URLs issued by your
+application. The Plug checks the signature before validating the source and
+transformations, admitting optimization work, or fetching an image. The
+route's existing source and transformation restrictions still apply.
+
+Configure a zero-arity key provider that returns at least 32 bytes. Generate
+a dedicated, random key and load it from your deployment's secret store at
+runtime. For example, store a Base64-encoded key in the environment:
+
+```elixir
+# config/runtime.exs
+config :my_app, :image_signing_key,
+  System.fetch_env!("IMAGE_SIGNING_KEY") |> Base.decode64!()
+```
+
+```elixir
+defmodule MyApp.ImageKeys do
+  def signing_key, do: Application.fetch_env!(:my_app, :image_signing_key)
+end
+```
+
+```elixir
+# router.ex
+get "/images/optimize", PhoenixImage.Plug,
+  allowed_origins: ["https://cdn.example.com"],
+  signing: {MyApp.ImageKeys, :signing_key}
+```
+
+The route stores only the provider reference. Use the same key on all nodes
+that sign or verify these URLs. Replacing the key invalidates previously
+issued URLs.
+
+For manual URLs, use the server-side helper:
+
+```elixir
+PhoenixImage.Signing.sign_url(
+  "/images/optimize",
+  %{src: "https://cdn.example.com/photo.jpg?album=summer&v=2", w: 400},
+  key_provider: {MyApp.ImageKeys, :signing_key},
+  expires_at: System.system_time(:second) + 300
+)
+```
+
+For HEEx, configure the component to sign both the fallback `src` and every
+`srcset` entry:
+
+```elixir
+# config/config.exs
+config :phx_image, :image_component,
+  optimize_path: "/images/optimize",
+  allowed_hosts: ["cdn.example.com"],
+  signing: {MyApp.ImageKeys, :signing_key},
+  signature_ttl: 300
+```
+
+Use a canonical, URL-encoded, root-relative route path, including any router
+prefix. It must match the request path seen by the Plug. Use only RFC 3986
+path characters and well-formed percent escapes (for example, `%C3%A9` for
+`é`), with no query, fragment, or `.` or `..` segments, even percent-encoded.
+The helper and component emit the supplied path unchanged.
+
+A signature binds that path and the exact decoded values of
+`src`, `w`, `h`, `q`, `f`, `upscale` and the optional expiry. Leave the nested
+source query intact when signing. Query ordering and equivalent outer escaping
+do not affect the signature; adding or removing a field or changing a decoded
+value does. Duplicate, unknown and malformed query fields are rejected. The
+encoded query, including the signature, is limited to 1,000,000 bytes.
+When the request reaches `PhoenixImage.Plug`, missing, altered or expired
+signatures return HTTP 403. Endpoint middleware or parsers can reject a
+request before the Plug runs. Omit `expires_at` (manual) or `signature_ttl`
+(component) to issue URLs without expiry. URLs with expiry stop working at the
+specified second; keep node clocks in sync.
+
+These URLs are bearer URLs: anyone who has one can replay it until it expires
+or the signing key changes. Sign only sources and transformations that the
+application has authorized. The key is never included in the URL, but the
+source and signature are visible in HTML and requests. Treat signed URLs as
+credentials when configuring access logs and other request logging.
+
 ## Choose a cache lifetime
 
-The default public, immutable one-year cache policy suits versioned assets.
-For a stable URL whose contents change, set a shorter lifetime on the route:
+Responses sent by `PhoenixImage.Plug` on signed routes use
+`Cache-Control: private, no-store`, overriding `:cache_control`. This applies
+when the image Plug handles the request; earlier endpoint or parser errors
+may use a different header. Configure response middleware to preserve
+`private, no-store` on signed routes and verify the header sent to the client.
+Configure CDNs and other shared caches to bypass caching for these routes so
+every request reaches the Plug for authorization. Purge any previously cached
+entries when enabling signing on an existing route.
+
+For unsigned routes, the default public, immutable one-year cache policy
+suits versioned assets. For a stable URL whose contents change, set a shorter
+lifetime on the route:
 
 ```elixir
 get "/images/optimize", PhoenixImage.Plug,
