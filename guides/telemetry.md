@@ -1,7 +1,7 @@
 # Telemetry
 
-Since v0.4.0, the [protected and adaptive modes](resource-protection.md) emit
-events under `[:phoenix_image, event]`. Static mode doesn't emit these events.
+All [admission modes](resource-protection.md) emit events under
+`[:phoenix_image, event]` for work submitted through the Plug or the optimizer.
 
 ## Record rejected jobs
 
@@ -35,12 +35,31 @@ high traffic, count rejections by stage and reason instead of logging each one.
 
 | Event | Measurements | Metadata |
 | --- | --- | --- |
-| `:state` | `fetch_active`, `fetch_waiting`, `processing_active`, `processing_waiting`, `retained_bytes` (including fetch reservations), `reserved_bytes`, `target` | None |
-| `:admit` | `wait_ms`, `estimated_bytes` | `stage` (`:fetch` or `:processing`) |
-| `:complete` | `duration_ms` for successful processing, excluding fetch and waits | `stage` (`:processing`) |
-| `:reject` | `count` | `stage`, `reason` (non-atom errors become `:processing_failed`) |
+| `:state` (protected and adaptive) | `fetch_active`, `fetch_waiting`, `processing_active`, `processing_waiting`, `retained_bytes` (including fetch reservations), `reserved_bytes`, `target` | None |
+| `:admit` | `wait_ms` (milliseconds from joining the stage to admission), `estimated_bytes` (bytes, or 0 when no estimate is used) | `stage` |
+| `:complete` | `duration_ms` (milliseconds of successful work after admission) | `stage` |
+| `:reject` | `count` (1 per rejection or failed job) | `stage`, `reason` |
 | `:resources` (adaptive) | `at` (monotonic ms), `capacity`, `usage_us`, `headroom` (bytes), `free_ratio`, `rss` (bytes); empty on failure | `reason` on failure |
 | `:policy` (adaptive) | `target`, `budget` (bytes), `completions` since last update | `reason`, e.g. `:increase`, `:pressure`, `:critical`, `:stale`, `:unsupported_platform` |
+
+### Stages
+
+- **Static:** `:admit`, `:complete`, and `:reject` use `stage: :pipeline` and
+  `mode: :static`. One permit covers fetching, decoding, resizing, and encoding.
+  `wait_ms` includes the controller's mailbox and queue time. `duration_ms`
+  measures the pipeline in the worker, including fetch and excluding admission
+  wait. Static mode reports `estimated_bytes: 0` because it does not estimate
+  memory. A full queue (`:busy`) or expired wait (`:queue_timeout`) emits only
+  `:reject`. An admitted job emits `:complete` on success or `:reject` on
+  failure. If the admission controller is unavailable, it cannot report the
+  outcome.
+- **Protected and adaptive:** `:admit` and `:reject` use `stage: :fetch` or
+  `stage: :processing`. `:complete` uses `stage: :processing`; its duration
+  excludes fetch and queue waits. These modes do not attach a `:mode` key.
+
+PhoenixImage uses reason atoms for rejection metadata. Non-atom errors and
+static worker exceptions are reported as `:processing_failed`. Telemetry
+does not include source URLs, request parameters, or raw error details.
 
 ## Tune a deployment
 
