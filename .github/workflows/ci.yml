@@ -172,7 +172,9 @@ jobs:
     runs-on: ubuntu-24.04
     container: *current_image
     environment: hex
-    concurrency: hex-publish
+    concurrency:
+      group: hex-publish
+      queue: max
     env:
       MIX_ENV: dev
     steps:

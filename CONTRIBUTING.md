@@ -40,8 +40,9 @@ Keep setup in the README, contracts and specs beside public functions, and
 longer explanations in `guides/`. Register new guides in `mix.exs`. Use
 doctests for deterministic examples and integration tests for image requests.
 Check `doc/index.html` locally. [GitHub Pages](https://clschnei.github.io/phoenix_image/)
-tracks successful CI runs on `main`;
-HexDocs tracks published releases.
+tracks successful CI runs on `main`; HexDocs tracks published releases.
+If a Pages deployment fails and its artifact has expired, rerun all jobs
+from the original Actions run to rebuild the artifact.
 
 Record user-visible changes under Unreleased in `CHANGELOG.md`. Before
 tagging, update the version in `mix.exs`, installation snippet, release notes
@@ -91,3 +92,6 @@ mix release.publish --no-publish
 This runs checks and pushes the release tag. `--no-publish` leaves publishing
 to CI. If [staged publishing](https://hex.pm/docs/publish#staged-publishing)
 is enabled, approve the staged release in Hex after the publish job succeeds.
+Check the publish log for docs upload errors even if the job succeeds. If the
+package was published but its docs upload failed, check out the release tag
+and run `mix hex.publish docs` to publish just the docs.
