@@ -67,6 +67,8 @@ defmodule PhoenixImage.Optimizer do
 
   @type result :: {:ok, binary(), String.t(), metadata()} | {:error, error_reason()}
 
+  @redirect_statuses [301, 302, 303, 307, 308]
+
   @doc """
   Fetches and processes an image from `source`, returning the result synchronously.
   The pipeline runs in a supervised task. With no dimensions it converts the
@@ -165,7 +167,13 @@ defmodule PhoenixImage.Optimizer do
   end
 
   defp fetch_image(source) do
-    case Req.get(source, decode_body: false) do
+    request =
+      Req.new(source, decode_body: false, redirect: false)
+      |> Req.Request.append_request_steps(stream_response: &stream_response/1)
+      |> Req.Request.prepend_response_steps(collect_response: &collect_response/1)
+
+    case Req.get(request) do
+      {:ok, %{status: status}} when status in @redirect_statuses -> {:error, :fetch_failed}
       {:ok, %{status: 200, body: body}} when is_binary(body) -> {:ok, body}
       {:ok, %{status: 404}} -> {:error, :not_found}
       {:error, %{reason: :timeout}} -> {:error, :fetch_timeout}
@@ -183,6 +191,34 @@ defmodule PhoenixImage.Optimizer do
           reraise error, stacktrace
       end
   end
+
+  defp stream_response(%{adapter: Req.Finch} = request), do: %{request | into: :self}
+  defp stream_response(request), do: request
+
+  # Req exposes the status and headers before the async body completes.
+  defp collect_response({request, %{status: status, body: %Req.Response.Async{}} = response})
+       when status in @redirect_statuses do
+    Req.cancel_async_response(response)
+    Req.Request.halt(request, %{response | body: ""})
+  end
+
+  defp collect_response({request, %{body: %Req.Response.Async{} = body} = response}) do
+    # Buffer ordinary responses before Req's normal response steps (including retries).
+    body = body |> Enum.to_list() |> IO.iodata_to_binary()
+    {%{request | into: nil}, %{response | body: body}}
+  rescue
+    error in Finch.TransportError ->
+      {%{request | into: nil}, %Req.TransportError{reason: error.reason}}
+
+    error in Finch.HTTPError ->
+      protocol = if error.module == Mint.HTTP2, do: :http2, else: :http1
+      {%{request | into: nil}, %Req.HTTPError{protocol: protocol, reason: error.reason}}
+
+    error in Finch.Error ->
+      {%{request | into: nil}, %Req.HTTPError{protocol: :http2, reason: error.reason}}
+  end
+
+  defp collect_response(request_response), do: request_response
 
   defp do_process(binary, options, protection) do
     width = Keyword.get(options, :width)

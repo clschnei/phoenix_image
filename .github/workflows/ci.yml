@@ -1,0 +1,218 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TOOLCHAIN_IMAGE: &current_image hexpm/elixir:1.20.4-erlang-29.1.2-debian-bookworm-20261027
+
+jobs:
+  precommit:
+    runs-on: ubuntu-24.04
+    container: *current_image
+    env:
+      MIX_ENV: test
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &build_cache
+        name: Cache Mix dependencies and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.mix
+            ~/.hex/packages
+            deps
+            _build
+            priv/plts
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TOOLCHAIN_IMAGE }}-${{ hashFiles('mix.lock') }}
+      - &setup_mix
+        name: Install Hex and Rebar
+        run: |
+          mix local.hex --if-missing --force
+          mix local.rebar --if-missing --force
+      - run: mix deps.get --check-locked
+      - run: mix compile --warnings-as-errors
+      - run: mix precommit
+      - run: mix compile --no-optional-deps --warnings-as-errors
+
+  minimum_toolchain:
+    runs-on: ubuntu-24.04
+    container: &minimum_image hexpm/elixir:1.17.3-erlang-27.3.4.21-debian-bookworm-20261123
+    env:
+      TOOLCHAIN_IMAGE: *minimum_image
+      MIX_ENV: test
+    steps:
+      - *checkout
+      - *build_cache
+      - *setup_mix
+      - run: mix deps.get --check-locked
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+
+  minimum_consumer:
+    runs-on: ubuntu-24.04
+    container: *minimum_image
+    env:
+      TOOLCHAIN_IMAGE: *minimum_image
+      MIX_ENV: prod
+    steps:
+      - *checkout
+      - &package_cache
+        name: Cache Hex downloads and Mix archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.mix
+            ~/.hex/packages
+          key: mix-downloads-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ env.TOOLCHAIN_IMAGE }}-${{ hashFiles('mix.lock') }}
+      - *setup_mix
+      - name: Resolve, compile, and start a fresh consumer
+        run: |
+          cd "$(mktemp -d)"
+          cat > mix.exs <<'EOF'
+          defmodule MinimumConsumer.MixProject do
+            use Mix.Project
+
+            def project do
+              [
+                app: :minimum_consumer,
+                version: "0.0.0",
+                deps: [{:phx_image, path: System.fetch_env!("GITHUB_WORKSPACE")}]
+              ]
+            end
+          end
+          EOF
+          mix deps.get
+          # Mix 1.17 only warns about dependencies that declare a newer Elixir requirement.
+          mix compile --warnings-as-errors > compile.log 2>&1 || { cat compile.log; exit 1; }
+          cat compile.log
+          if grep -q '^warning: the dependency .* requires Elixir ' compile.log; then
+            exit 1
+          fi
+          mix run --no-compile --no-start -e '{:ok, _} = Application.ensure_all_started(:phx_image)'
+
+  resource_workload:
+    runs-on: ubuntu-24.04
+    container:
+      image: *current_image
+      options: --cpus 2 --memory 8g
+    env:
+      MIX_ENV: test
+      EXPECTED_CPU_CAPACITY: '2'
+      MAX_HEADROOM_MIB: '8192'
+    steps:
+      - *checkout
+      - *build_cache
+      - *setup_mix
+      - run: mix deps.get --check-locked
+      - run: mix test --only resource_workload test/resource_workload_test.exs
+
+  latest_deps:
+    runs-on: ubuntu-24.04
+    container: *current_image
+    env:
+      MIX_ENV: test
+    steps:
+      - *checkout
+      - *package_cache
+      - *setup_mix
+      - run: mix deps.unlock --all
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+
+  hex_dry_run:
+    runs-on: ubuntu-24.04
+    container: *current_image
+    env:
+      MIX_ENV: dev
+    outputs:
+      release_tag: ${{ steps.release_tag.outputs.match }}
+    steps:
+      - *checkout
+      - *build_cache
+      - *setup_mix
+      - run: mix deps.get --check-locked
+      - run: mix docs --warnings-as-errors
+      - name: Upload GitHub Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: doc
+      - run: mix hex.publish --dry-run --yes
+      - name: Recognize stable release tags
+        id: release_tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'match=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  publish_hex:
+    if: github.ref_protected && needs.hex_dry_run.outputs.release_tag == 'true'
+    needs: [precommit, minimum_toolchain, minimum_consumer, resource_workload, latest_deps, hex_dry_run]
+    runs-on: ubuntu-24.04
+    container: *current_image
+    environment: hex
+    concurrency:
+      group: hex-publish
+      queue: max
+    env:
+      MIX_ENV: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *setup_mix
+      - run: mix deps.get --check-locked
+      - name: Verify release commit and version
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "Release tag $GITHUB_REF_NAME must point to a commit on main." >&2
+            exit 1
+          fi
+          expected_tag=$(mix run --no-compile --no-start --no-deps-check -e 'IO.puts("v" <> Mix.Project.config()[:version])')
+          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+            echo "Release tag $GITHUB_REF_NAME must match the mix.exs version ($expected_tag)." >&2
+            exit 1
+          fi
+      - name: Publish package and docs to Hex
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          : "${HEX_API_KEY:?Configure HEX_API_KEY in the GitHub hex environment}"
+          mix hex.publish --yes
+
+  pages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [precommit, minimum_toolchain, minimum_consumer, resource_workload, latest_deps, hex_dry_run]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy docs to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -91,12 +91,12 @@ defmodule PhoenixImage.Admission do
   end
 
   def handle_info(
-        {{:worker_down, permit}, ref, :process, worker, _reason},
+        {{:worker_down, permit}, ref, :process, worker, reason},
         state
       ) do
     case state.jobs do
       %{^permit => {_from, ^worker, ^ref}} ->
-        {:noreply, finish(permit, {:error, :unavailable}, state)}
+        {:noreply, finish(permit, worker_error(reason), state)}
 
       %{} ->
         {:noreply, state}
@@ -155,6 +155,15 @@ defmodule PhoenixImage.Admission do
       end
     end
   end
+
+  # Finch's status-first HTTP/1 request uses a linked process. A checkout
+  # timeout in that process reaches admission as an exit, not a Req error.
+  defp worker_error(
+         {%RuntimeError{}, [{NimblePool, :exit!, 3, _}, {Finch.HTTP1.Pool, :request, 6, _} | _]}
+       ),
+       do: {:error, :fetch_timeout}
+
+  defp worker_error(_reason), do: {:error, :unavailable}
 
   defp finish(permit, result, state) do
     case Map.pop(state.jobs, permit) do
