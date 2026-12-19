@@ -79,6 +79,7 @@ Set Plug allowlists to limit the variants a route accepts:
 
 ```elixir
 get "/images/optimize", PhoenixImage.Plug,
+  origin: "http://localhost:4000",
   allowed_widths: [640, 1200],
   allowed_heights: [800],
   allowed_qualities: [80],

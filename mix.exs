@@ -76,6 +76,15 @@ defmodule PhoenixImage.MixProject do
   end
 
   defp docs do
+    release_tag = "v#{@version}"
+
+    source_ref =
+      if System.get_env("GITHUB_REF") == "refs/tags/#{release_tag}" do
+        release_tag
+      else
+        System.get_env("GITHUB_SHA", release_tag)
+      end
+
     [
       main: "readme",
       extras: [
@@ -92,7 +101,7 @@ defmodule PhoenixImage.MixProject do
         Guides: ~r/^guides\//
       ],
       filter_modules: ~r/^Elixir\.PhoenixImage(\.|$)/,
-      source_ref: System.get_env("GITHUB_SHA", "v#{@version}"),
+      source_ref: source_ref,
       source_url: "https://github.com/clschnei/phoenix_image"
     ]
   end
