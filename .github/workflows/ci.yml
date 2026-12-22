@@ -147,10 +147,38 @@ jobs:
     outputs:
       release_tag: ${{ steps.release_tag.outputs.match }}
     steps:
-      - *checkout
+      # publish_hex reuses these Git steps, so pull requests exercise them first.
+      - &install_git
+        name: Install Git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+      - &release_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - *build_cache
       - *setup_mix
       - run: mix deps.get --check-locked
+      - &verify_release
+        name: Verify release commit and version
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          expected_tag=$(mix run --no-compile --no-start --no-deps-check -e 'IO.puts("v" <> Mix.Project.config()[:version])')
+          merge_base=$(git merge-base HEAD refs/remotes/origin/main)
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not a release tag. Version tag: $expected_tag. Merge base with main: $merge_base."
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "Release tag $GITHUB_REF_NAME must point to a commit on main." >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+            echo "Release tag $GITHUB_REF_NAME must match the mix.exs version ($expected_tag)." >&2
+            exit 1
+          fi
       - run: mix docs --warnings-as-errors
       - name: Upload GitHub Pages artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -178,23 +206,11 @@ jobs:
     env:
       MIX_ENV: dev
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - *install_git
+      - *release_checkout
       - *setup_mix
       - run: mix deps.get --check-locked
-      - name: Verify release commit and version
-        run: |
-          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
-            echo "Release tag $GITHUB_REF_NAME must point to a commit on main." >&2
-            exit 1
-          fi
-          expected_tag=$(mix run --no-compile --no-start --no-deps-check -e 'IO.puts("v" <> Mix.Project.config()[:version])')
-          if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
-            echo "Release tag $GITHUB_REF_NAME must match the mix.exs version ($expected_tag)." >&2
-            exit 1
-          fi
+      - *verify_release
       - name: Publish package and docs to Hex
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
