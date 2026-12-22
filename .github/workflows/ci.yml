@@ -218,6 +218,39 @@ jobs:
           : "${HEX_API_KEY:?Configure HEX_API_KEY in the GitHub hex environment}"
           mix hex.publish --yes
 
+  github_release:
+    if: github.ref_protected && github.ref_type == 'tag'
+    needs: publish_hex
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create GitHub Release
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "GitHub Release $tag already exists."
+            exit 0
+          fi
+          notes=$(mktemp)
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$notes.raw"
+          if ! grep -q '[^[:space:]]' "$notes.raw"; then
+            echo "CHANGELOG.md has no entry for $version; add release notes before tagging." >&2
+            exit 1
+          fi
+          sed -E "s#\]\((guides/[^)]+)\)#](https://github.com/$GITHUB_REPOSITORY/blob/$tag/\1)#g" "$notes.raw" > "$notes"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --notes-file "$notes"
+
   pages:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [precommit, minimum_toolchain, minimum_consumer, resource_workload, latest_deps, hex_dry_run]

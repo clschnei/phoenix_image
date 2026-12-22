@@ -79,7 +79,8 @@ CI checks the package and docs with `mix hex.publish --dry-run --yes` on
 pull requests, pushes to `main`, and tags. For a branch without a pull
 request, run **CI** manually from the Actions tab. A protected
 `vMAJOR.MINOR.PATCH` tag on `main` matching `mix.exs` publishes both to Hex
-after checks pass.
+after checks pass. CI then creates a GitHub Release from the matching
+`CHANGELOG.md` section.
 
 One-time GitHub setup:
 

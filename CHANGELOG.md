@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- CI creates GitHub Releases from the matching changelog section after Hex
+  publication.
+
 ## [0.5.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.5.0) — 2026-12-22
 
 ### Upgrading from 0.4
@@ -33,7 +38,7 @@
   advisories.
 - The Hex package no longer includes the maintainer-only release Mix task.
 
-## [0.4.0](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.4.0) — 2026-12-13
+## [0.4.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.4.0) — 2026-12-13
 
 - Added opt-in `:protected` and `:adaptive` modes with bounded downloads,
   input checks, separate queues, memory reservations and telemetry.
@@ -41,24 +46,24 @@
 - Added guides for responsive images, remote sources, resource protection
   and telemetry, plus public API typespecs and executable component examples.
 
-## [0.3.0](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.3.0) — 2026-12-12
+## [0.3.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.3.0) — 2026-12-12
 
 - The Plug treats blank `w`, `h` and `q` values as omitted, so forms can
   leave optional fields empty.
 - Added `allowed_hosts: :any` for the Plug. The development demo uses it
   to try remote images.
 
-## [0.2.0](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.2.0) — 2026-12-11
+## [0.2.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.2.0) — 2026-12-11
 
 - Bounded concurrent optimizations per node and added a FIFO queue shared
   by Plug requests and direct calls. Overload can now return HTTP 503.
 - Return controlled errors for non-image upstream responses.
 
-## [0.1.1](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.1.1) — 2026-09-24
+## [0.1.1](https://github.com/clschnei/phoenix_image/releases/tag/v0.1.1) — 2026-09-24
 
 - Updated dependencies to address security advisories.
 
-## [0.1.0](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.1.0) — 2026-05-21
+## [0.1.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.1.0) — 2026-05-21
 
 - Initial Hex release with on-demand HTTP optimization, resizing, format
   conversion and a responsive HEEx component.
