@@ -148,7 +148,7 @@ defmodule PhoenixImage.SigningTest do
   test "signed mode rejects missing, altered and ambiguous queries before validation or fetch" do
     origin = start_fixture()
     url = sign(src: @source, w: 80)
-    opts = ImagePlug.init(origin: origin, signing: @provider)
+    opts = ImagePlug.init(origin: origin, signing: @provider, allowed_widths: [80])
 
     for rejected <- [
           @path <> "?" <> URI.encode_query(src: @source, w: "invalid"),
@@ -176,7 +176,7 @@ defmodule PhoenixImage.SigningTest do
 
     refute_received {:upstream, _, _}
 
-    # A valid signature still goes through the normal parameter and origin validation.
+    # A valid signature still goes through the route's validation and policies.
     response = ImagePlug.call(conn(:get, sign(src: @source, w: "invalid")), opts)
     assert response.status == 400
     assert get_resp_header(response, "cache-control") == ["private, no-store"]
@@ -184,6 +184,11 @@ defmodule PhoenixImage.SigningTest do
     response = ImagePlug.call(conn(:get, sign(src: "https://example.com/image.png")), opts)
     assert response.status == 403
     assert response.resp_body == "Forbidden: src origin not allowed"
+
+    response = ImagePlug.call(conn(:get, sign(src: @source, w: 81)), opts)
+    assert response.status == 403
+    assert response.resp_body == "Forbidden: w not allowed"
+    assert get_resp_header(response, "cache-control") == ["private, no-store"]
     refute_received {:upstream, _, _}
   end
 
@@ -241,6 +246,16 @@ defmodule PhoenixImage.SigningTest do
     candidates = for candidate <- String.split(srcset, ", "), do: String.split(candidate)
     assert [[_, "40w"], [_, "60w"], [_, "80w"]] = candidates
 
+    opts =
+      ImagePlug.init(
+        signing: @provider,
+        origin: origin,
+        allowed_widths: [40, 60, 80],
+        allowed_heights: [40],
+        allowed_qualities: [70],
+        allowed_formats: [:webp]
+      )
+
     verified =
       for url <- [fallback | Enum.map(candidates, &hd/1)] do
         url = String.replace(url, "&amp;", "&")
@@ -249,7 +264,7 @@ defmodule PhoenixImage.SigningTest do
         assert {:ok, params} = Signing.verify(path, query, @provider)
         assert params["src"] == @source
         assert params["q"] == "70"
-        response = ImagePlug.call(conn(:get, url), signing: @provider, origin: origin)
+        response = ImagePlug.call(conn(:get, url), opts)
         assert response.status == 200
         assert get_resp_header(response, "cache-control") == ["private, no-store"]
         assert_receive {:upstream, "/image.png", "album=a%26b&token=a+b%2Bc"}
