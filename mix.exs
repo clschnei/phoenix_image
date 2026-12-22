@@ -63,7 +63,9 @@ defmodule PhoenixImage.MixProject do
   defp package do
     [
       name: "phx_image",
-      files: ~w(lib guides mix.exs README.md CHANGELOG.md LICENSE .formatter.exs),
+      # List library paths so maintainer tasks in lib/mix stay out of the package.
+      files:
+        ~w(lib/phoenix_image lib/phoenix_image.ex guides mix.exs README.md CHANGELOG.md LICENSE .formatter.exs),
       licenses: ["Apache-2.0"],
       links: %{
         "GitHub" => "https://github.com/clschnei/phoenix_image",

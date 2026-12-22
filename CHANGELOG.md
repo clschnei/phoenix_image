@@ -1,19 +1,37 @@
 # Changelog
 
-## 0.5.0
+## [0.5.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.5.0) — 2026-12-22
 
-- Configure trusted Plug sources with `:origin` and `:allowed_origins`. Request
-  headers no longer grant source access, and the Plug no longer accepts
-  `:allowed_hosts`. See the [source migration guide](guides/remote-images.md).
-- All processing modes reject upstream redirects. Direct optimizer calls now
-  return structured errors, and the Plug halts after every handled response.
+### Upgrading from 0.4
+
+- **Configure your route before upgrading.** A Plug without `:origin` or
+  `:allowed_origins`, such as the previous quick-start route, now returns 403
+  for every image. Root-relative sources require `:origin`.
+- Request headers no longer grant source access, and the Plug no longer accepts
+  `:allowed_hosts`. See the
+  [source migration guide](guides/remote-images.md#migrate-plug-configuration).
+  The component's `:allowed_hosts` setting is unchanged.
+- All processing modes reject upstream redirects.
+- In static mode, upstream failures that returned 500 now return 502, timeouts
+  return 504 and unreadable images return 422. Error responses no longer include
+  internal diagnostics.
+- `PhoenixImage.Optimizer.process/2` returns reason atoms or tuples instead of
+  error strings.
+- Elixir 1.17 and Erlang/OTP 27 are now required, with Plug 1.20.5 or later. If
+  you use LiveView, it must satisfy
+  `~> 1.0.22 or ~> 1.1.36 or >= 1.2.17 and < 2.0.0`.
+
+### Other changes
+
+- The Plug halts after every handled response.
 - Added opt-in per-route transformation allowlists and signed optimization URLs
   for manual and component-generated URLs.
 - Added static-mode telemetry and a tested
   [protected configuration for production](guides/resource-protection.md).
   Static mode remains the default.
-- Raised the minimum to Elixir 1.17 and Erlang/OTP 27, added a compatibility
-  matrix, and updated dependencies to address Hex advisories.
+- Added a compatibility matrix and updated dependencies to address Hex
+  advisories.
+- The Hex package no longer includes the maintainer-only release Mix task.
 
 ## [0.4.0](https://gitlab.com/clschnei/phoenix_image/-/tags/v0.4.0) — 2026-12-13
 
