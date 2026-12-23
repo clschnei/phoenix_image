@@ -39,8 +39,33 @@ because `json_polyfill` was not installed.
 
 Use Vix's prebuilt binaries for the same codec coverage as CI. With a custom
 libvips build, the suite needs JPEG, PNG, and WebP loaders and savers, plus
-AVIF encoding through libheif with an AV1 encoder. The Plug format test
-exercises all four output encoders.
+AVIF encoding through libheif with an AV1 encoder. The Plug format test and
+`test/phoenix_image/image_regression_test.exs` exercise all four output encoders
+(`webp`, `avif`, `jpg`, `png`). When an encoder is unavailable locally (for
+example, AVIF without libheif/AV1), the regression test prints a codec-dependent
+skip notice and verifies the `:encoder_unavailable` / HTTP 500 error path
+instead.
+
+### Test fixtures
+
+Synthetic image regression fixtures live in `test/fixtures/images/` and are
+generated locally with `mix run scripts/generate_test_fixtures.exs` (using
+`Image`/libvips and minimal binary header manipulation, with no external assets):
+
+- `exif_orientation_6.jpg`, `exif_orientation_3.jpg` — synthetic 40×20 split
+  red/blue JPEGs with a minimal little-endian EXIF APP1 Orientation tag
+  (`6` for 90° CW, `3` for 180°).
+- `alpha_half.png`, `alpha_half.webp` — synthetic 40×20 RGBA images with an
+  opaque left half and fully transparent right half.
+- `wide_aspect.png` (400×4), `tall_aspect.png` (4×400) — extreme 100:1 / 1:100
+  aspect-ratio inputs.
+- `truncated.png`, `truncated.jpg`, `truncated.webp` — valid source images
+  truncated at half their byte length.
+- `malformed_header.bin` — non-image garbage bytes.
+- `malformed_png_bitdepth.png` — PNG with an invalid IHDR bit depth (`0`).
+
+Regenerate these fixtures with `mix run scripts/generate_test_fixtures.exs` if
+fixture coverage changes.
 
 ## Documentation
 
