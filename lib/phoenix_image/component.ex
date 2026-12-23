@@ -27,7 +27,8 @@ if Code.ensure_loaded?(Phoenix.Component) do
     - `upscale` must be a boolean (default `false`).
     - `src` must be a root-relative path starting with a single `/` or an absolute
       HTTP(S) URL with a valid host, optional port in `1..65535`, and no userinfo.
-    - Configured `:device_sizes` and `:image_sizes` lists must contain integers in `1..8192`.
+    - Configured `:device_sizes` and `:image_sizes` lists must be non-empty lists
+      of integers in `1..8192`.
 
     Component validation does not replace Plug authorization: `:allowed_hosts`
     only checks absolute URLs during rendering and does not grant fetch access
@@ -315,7 +316,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
           "w" => width,
           "h" => height,
           "q" => Map.get(assigns, :quality),
-          "f" => Map.get(assigns, :format, "webp"),
+          "f" => Map.get(assigns, :format, Params.default_format_name()),
           "upscale" => if(Map.get(assigns, :upscale, false), do: "true", else: nil)
         }
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)

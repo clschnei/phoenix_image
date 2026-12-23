@@ -47,13 +47,19 @@ defmodule PhoenixImage.Params do
     :ok
   end
 
-  def validate_candidate_sizes!(key, sizes) do
+  def validate_candidate_sizes!(key, [_ | _] = sizes) do
     unless valid_allowlist?(sizes, @dimension_range) do
-      raise ArgumentError,
-            "expected #{inspect(key)} to be a list of integers from 1 to #{@max_dimension}"
+      raise_invalid_candidate_sizes!(key)
     end
 
     :ok
+  end
+
+  def validate_candidate_sizes!(key, _sizes), do: raise_invalid_candidate_sizes!(key)
+
+  defp raise_invalid_candidate_sizes!(key) do
+    raise ArgumentError,
+          "expected #{inspect(key)} to be a non-empty list of integers from 1 to #{@max_dimension}"
   end
 
   def validate_dimension(nil, _field), do: {:ok, nil}

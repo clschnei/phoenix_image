@@ -266,6 +266,16 @@ defmodule PhoenixImage.ComponentTest do
              upscale: true
            )
 
+    assert Component.image_attrs(
+             src: image_url,
+             alt: "defaults from nil",
+             width: 100,
+             height: 50,
+             quality: nil,
+             format: nil,
+             upscale: nil
+           )
+
     for invalid <- [
           [width: 0, height: 100],
           [width: -1, height: 100],
@@ -295,7 +305,10 @@ defmodule PhoenixImage.ComponentTest do
           "ftp://localhost/image.png",
           "http://user:pass@localhost/image.png",
           "http://localhost:65536/image.png",
-          "http://localhost:/image.png"
+          "http://localhost:/image.png",
+          123,
+          :not_a_url,
+          nil
         ] do
       assert_raise ArgumentError, fn ->
         Component.image_attrs(src: bad_src, alt: "x", width: 100, height: 50)
@@ -303,20 +316,55 @@ defmodule PhoenixImage.ComponentTest do
     end
   end
 
+  test "round-trips upscale: true and root-relative src against the plug", %{
+    port: port,
+    image_url: image_url
+  } do
+    upscaled_attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Upscaled box",
+        width: 300,
+        height: 150,
+        upscale: true
+      )
+
+    route_opts = PhoenixImage.Plug.init(origin: "http://localhost:#{port}")
+    upscaled_conn = run_optimize_request(upscaled_attrs.src, route_opts)
+    assert upscaled_conn.status == 200
+    assert {:ok, image} = Image.from_binary(upscaled_conn.resp_body)
+    assert {Image.width(image), Image.height(image)} == {300, 150}
+
+    relative_attrs =
+      Component.image_attrs(
+        src: "/image.png",
+        alt: "Relative box",
+        width: 100,
+        height: 50
+      )
+
+    relative_conn = run_optimize_request(relative_attrs.src, route_opts)
+    assert relative_conn.status == 200
+    assert {:ok, relative_image} = Image.from_binary(relative_conn.resp_body)
+    assert {Image.width(relative_image), Image.height(relative_image)} == {100, 50}
+  end
+
   test "validates configured device_sizes and image_sizes candidate lists", %{
     image_url: image_url
   } do
     for key <- [:device_sizes, :image_sizes],
-        invalid <- [640, [0], [-1], [8193], [640.0], ["640"], [320 | 640]] do
+        invalid <- [[], 640, [0], [-1], [8193], [640.0], ["640"], [320 | 640]] do
       Application.put_env(:phx_image, :image_component,
         allowed_hosts: ["localhost"],
         device_sizes: if(key == :device_sizes, do: invalid, else: [320, 640]),
         image_sizes: if(key == :image_sizes, do: invalid, else: [16, 32])
       )
 
-      assert_raise ArgumentError, ~r/expected #{inspect(key)} to be a list of integers/, fn ->
-        Component.image_attrs(src: image_url, alt: "x", width: 100, height: 50)
-      end
+      assert_raise ArgumentError,
+                   ~r/expected #{inspect(key)} to be a non-empty list of integers/,
+                   fn ->
+                     Component.image_attrs(src: image_url, alt: "x", width: 100, height: 50)
+                   end
     end
 
     Application.put_env(:phx_image, :image_component,
