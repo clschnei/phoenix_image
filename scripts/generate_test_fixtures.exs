@@ -38,7 +38,9 @@ defmodule PhoenixImage.FixtureGenerator do
     write("malformed_header.bin", "not an image payload")
 
     # Valid PNG signature + IHDR with invalid bit depth (0): passes header
-    # dimension probing, then fails libvips decoding.
+    # dimension probing, then fails libvips decoding. Zeroing this byte also
+    # invalidates the IHDR CRC-32, so both bit-depth and CRC make the fixture
+    # intentionally malformed.
     <<header::binary-size(24), _bit_depth, rest::binary>> = base_png
     write("malformed_png_bitdepth.png", <<header::binary, 0, rest::binary>>)
   end

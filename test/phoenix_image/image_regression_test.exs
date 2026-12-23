@@ -32,9 +32,10 @@ defmodule PhoenixImage.ImageRegressionTest do
 
     def call(conn, dir) do
       name = String.trim_leading(conn.request_path, "/")
-      path = Path.join(dir, name)
+      root = Path.expand(dir)
+      path = Path.expand(name, root)
 
-      if name != "" and File.regular?(path) do
+      if name != "" and String.starts_with?(path, root <> "/") and File.regular?(path) do
         content_type =
           Map.get(
             %{
@@ -129,9 +130,11 @@ defmodule PhoenixImage.ImageRegressionTest do
             assert conn.status == 200
             assert media_type(conn) == mime
             {:ok, image} = Image.from_binary(conn.resp_body)
-            # Without upscale, `constrain_requested_size` clamps the box against
-            # the raw 40x20 dimensions (40x20) before libvips autorotates to
-            # 20x40, fitting the rotated image inside 40x20 as 10x20.
+            # Pre-existing quirk in PhoenixImage.Optimizer pinned as current
+            # behavior: without upscale, `constrain_requested_size/5` clamps the
+            # box against the pre-autorotation 40x20 dimensions before libvips
+            # autorotates to 20x40, fitting the rotated image inside 40x20 as
+            # 10x20.
             assert {Image.width(image), Image.height(image)} == {10, 20}
             assert_orientation_cleared(image)
 
