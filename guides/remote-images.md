@@ -44,9 +44,10 @@ The checks happen at different times:
 
 | Symptom | What to check |
 | --- | --- |
-| `ArgumentError` while rendering | The component requires every absolute URL's host in its list, even for your app's own host. A per-image `allowed_hosts` replaces the configured list. |
+| `ArgumentError` while rendering | The component enforces the same parameter rules as the Plug (`width`/`height` in `1..8192`, `quality` in `1..100`, `format` in `webp`/`avif`/`jpg`/`png`, boolean `upscale`, valid `:device_sizes`/`:image_sizes` in `1..8192`, valid `src` syntax without userinfo or scheme-relative `//`). It also requires every absolute URL's host in `:allowed_hosts`, even for your app's own host. A per-image `allowed_hosts` replaces the configured list. |
 | HTTP 400 | Use an absolute HTTP(S) URL with a valid host and port and no userinfo, or a root-relative path starting with a single `/`. Scheme-relative references such as `//cdn.example.com/photo.jpg` are rejected. |
 | HTTP 403 fetching the image | For root-relative paths, set `:origin`. For absolute URLs, match `:origin` or an entry in `:allowed_origins`. Component settings cannot grant fetch access. |
+| HTTP 403 for a disallowed variant | Route allowlists (`:allowed_widths`, `:allowed_heights`, `:allowed_qualities`, `:allowed_formats`) are enforced independently by the Plug and are not read by the component. Make sure they include the fallback dimensions, candidate widths, quality, and format emitted by your components. |
 | HTTP 404 | Check the source URL directly from the server. |
 | HTTP 502 from a redirecting source | Use the final image URL and configure its origin for the Plug. |
 
@@ -78,6 +79,24 @@ URL that serves the image directly.
 When calling `PhoenixImage.Optimizer.process/2` directly, supply a trusted
 absolute source URL. The Plug's origin policy and the component's rendering
 check do not apply to direct calls.
+
+## Route-specific restrictions
+
+`PhoenixImage.Component` and `PhoenixImage.Plug` share the same parameter rules
+for dimensions (`1..8192`), quality (`1..100`, default `80`), format (`webp`,
+`avif`, `jpg`, `png`, default `webp`), `upscale` (boolean, default `false`), and
+source URL syntax. However, authorization and route-specific restrictions remain
+separate:
+
+- **Origins vs hosts:** The component checks only the hostname of absolute URLs
+  against `:allowed_hosts` (and allows root-relative paths). The Plug checks the
+  full scheme, host, and port against `:origin` and `:allowed_origins`.
+- **Variant allowlists:** `:allowed_widths`, `:allowed_heights`,
+  `:allowed_qualities`, and `:allowed_formats` are configured per Plug route.
+  The component validates that configured `:device_sizes` and `:image_sizes` are
+  in `1..8192`, but does not check whether a given route allows them.
+- **Unoptimized images:** `unoptimized: true` skips optimizer URL generation and
+  `srcset` while still running the shared parameter and `:allowed_hosts` checks.
 
 ## Migrate Plug configuration
 

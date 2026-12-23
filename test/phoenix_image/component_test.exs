@@ -21,6 +21,19 @@ defmodule PhoenixImage.ComponentTest do
       |> send_resp(200, binary)
     end
 
+    get "/query-image.png" do
+      if conn.query_string == "album=summer&v=2" do
+        {:ok, image} = Image.new(200, 100, color: :blue)
+        {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+        conn
+        |> put_resp_content_type("image/png")
+        |> send_resp(200, binary)
+      else
+        send_resp(conn, 404, "Query mismatch: #{conn.query_string}")
+      end
+    end
+
     match _ do
       send_resp(conn, 404, "Not Found")
     end
@@ -146,11 +159,226 @@ defmodule PhoenixImage.ComponentTest do
     end
   end
 
-  defp run_optimize_request(url, port) do
+  test "round-trips fallback and all srcset candidate URLs against matching route settings", %{
+    port: port,
+    image_url: image_url
+  } do
+    attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Red box",
+        width: 120,
+        height: 60,
+        quality: 75,
+        format: "webp",
+        sizes: "100vw"
+      )
+
+    route_opts =
+      PhoenixImage.Plug.init(
+        origin: "http://localhost:#{port}",
+        allowed_widths: [120, 320, 640, 1024],
+        allowed_heights: [60],
+        allowed_qualities: [75],
+        allowed_formats: [:webp]
+      )
+
+    fallback = run_optimize_request(attrs.src, route_opts)
+    assert fallback.status == 200
+    assert {:ok, image} = Image.from_binary(fallback.resp_body)
+    assert {Image.width(image), Image.height(image)} == {120, 60}
+
+    candidates = parse_srcset_urls(attrs.srcset)
+    assert length(candidates) == 3
+
+    for url <- candidates do
+      conn = run_optimize_request(url, route_opts)
+      assert conn.status == 200
+      assert get_resp_header(conn, "content-type") |> hd() |> String.starts_with?("image/webp")
+    end
+  end
+
+  test "round-trips nested query parameters in fallback and candidate URLs", %{port: port} do
+    nested_src = "http://localhost:#{port}/query-image.png?album=summer&v=2"
+
+    attrs =
+      Component.image_attrs(
+        src: nested_src,
+        alt: "Query image",
+        width: 100,
+        height: 50,
+        sizes: "100vw"
+      )
+
+    route_opts = PhoenixImage.Plug.init(origin: "http://localhost:#{port}")
+
+    for url <- [attrs.src | parse_srcset_urls(attrs.srcset)] do
+      decoded = url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+      assert decoded["src"] == nested_src
+
+      conn = run_optimize_request(url, route_opts)
+      assert conn.status == 200
+    end
+  end
+
+  test "component validation does not bypass independent plug authorization", %{
+    port: port,
+    image_url: image_url
+  } do
+    attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Red box",
+        width: 120,
+        height: 60,
+        quality: 70
+      )
+
+    no_origin = PhoenixImage.Plug.init([])
+    assert run_optimize_request(attrs.src, no_origin).status == 403
+
+    restricted_variant =
+      PhoenixImage.Plug.init(origin: "http://localhost:#{port}", allowed_qualities: [80])
+
+    assert run_optimize_request(attrs.src, restricted_variant).status == 403
+  end
+
+  test "rejects invalid boundary values and accepts valid boundary values", %{
+    image_url: image_url
+  } do
+    assert Component.image_attrs(
+             src: image_url,
+             alt: "min",
+             width: 1,
+             height: 1,
+             quality: 1,
+             format: "png",
+             upscale: false
+           )
+
+    assert Component.image_attrs(
+             src: image_url,
+             alt: "max",
+             width: 8192,
+             height: 8192,
+             quality: 100,
+             format: "webp",
+             upscale: true
+           )
+
+    for invalid <- [
+          [width: 0, height: 100],
+          [width: -1, height: 100],
+          [width: 8193, height: 100],
+          [width: 100, height: 0],
+          [width: 100, height: -5],
+          [width: 100, height: 8193],
+          [width: 100, height: 100, quality: 0],
+          [width: 100, height: 100, quality: -1],
+          [width: 100, height: 100, quality: 101],
+          [width: 100, height: 100, quality: "80"],
+          [width: 100, height: 100, format: "gif"],
+          [width: 100, height: 100, format: ""],
+          [width: 100, height: 100, format: :webp],
+          [width: 100, height: 100, upscale: "true"],
+          [width: 100, height: 100, upscale: 1]
+        ] do
+      assert_raise ArgumentError, fn ->
+        Component.image_attrs([src: image_url, alt: "x"] ++ invalid)
+      end
+    end
+  end
+
+  test "rejects invalid source URL syntax matching plug rules" do
+    for bad_src <- [
+          "//localhost/image.png",
+          "ftp://localhost/image.png",
+          "http://user:pass@localhost/image.png",
+          "http://localhost:65536/image.png",
+          "http://localhost:/image.png"
+        ] do
+      assert_raise ArgumentError, fn ->
+        Component.image_attrs(src: bad_src, alt: "x", width: 100, height: 50)
+      end
+    end
+  end
+
+  test "validates configured device_sizes and image_sizes candidate lists", %{
+    image_url: image_url
+  } do
+    for key <- [:device_sizes, :image_sizes],
+        invalid <- [640, [0], [-1], [8193], [640.0], ["640"], [320 | 640]] do
+      Application.put_env(:phx_image, :image_component,
+        allowed_hosts: ["localhost"],
+        device_sizes: if(key == :device_sizes, do: invalid, else: [320, 640]),
+        image_sizes: if(key == :image_sizes, do: invalid, else: [16, 32])
+      )
+
+      assert_raise ArgumentError, ~r/expected #{inspect(key)} to be a list of integers/, fn ->
+        Component.image_attrs(src: image_url, alt: "x", width: 100, height: 50)
+      end
+    end
+
+    Application.put_env(:phx_image, :image_component,
+      allowed_hosts: ["localhost"],
+      device_sizes: [1, 8192],
+      image_sizes: [1, 8192]
+    )
+
+    assert Component.image_attrs(src: image_url, alt: "x", width: 100, height: 50)
+  end
+
+  test "unoptimized still validates inputs against shared rules", %{image_url: image_url} do
+    assert_raise ArgumentError, ~r/quality must be a whole number from 1 to 100/, fn ->
+      Component.image_attrs(
+        src: image_url,
+        alt: "x",
+        width: 100,
+        height: 50,
+        quality: 101,
+        unoptimized: true
+      )
+    end
+
+    assert_raise ArgumentError, ~r/width must be a whole number from 1 to 8192 pixels/, fn ->
+      Component.image_attrs(
+        src: image_url,
+        alt: "x",
+        width: 8193,
+        height: 50,
+        unoptimized: true
+      )
+    end
+
+    assert_raise ArgumentError, ~r/format must be one of webp, avif, jpg, png/, fn ->
+      Component.image_attrs(
+        src: image_url,
+        alt: "x",
+        width: 100,
+        height: 50,
+        format: "gif",
+        unoptimized: true
+      )
+    end
+  end
+
+  defp parse_srcset_urls(srcset) do
+    srcset
+    |> String.split(", ")
+    |> Enum.map(fn entry ->
+      entry |> String.split(" ") |> hd()
+    end)
+  end
+
+  defp run_optimize_request(url, port) when is_integer(port) do
+    run_optimize_request(url, PhoenixImage.Plug.init(origin: "http://localhost:#{port}"))
+  end
+
+  defp run_optimize_request(url, opts) when is_map(opts) do
     %URI{path: path, query: query} = URI.parse(url)
     params = URI.decode_query(query || "")
 
     conn(:get, path, params)
-    |> PhoenixImage.Plug.call(PhoenixImage.Plug.init(origin: "http://localhost:#{port}"))
+    |> PhoenixImage.Plug.call(opts)
   end
 end

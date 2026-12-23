@@ -12,10 +12,32 @@ if Code.ensure_loaded?(Phoenix.Component) do
     `:allowed_hosts` under `config :phx_image, :image_component`. Set `:signing`
     to sign optimizer URLs and `:signature_ttl` for an optional lifetime in seconds.
     See [responsive images](guides/responsive-images.md) for defaults and
-    [remote images](guides/remote-images.md) for host configuration.
+    [remote images](guides/remote-images.md) for host configuration and
+    route-specific restrictions.
+
+    ## Shared Parameter Validation
+
+    The component validates inputs against the same parameter rules as
+    `PhoenixImage.Plug` and raises `ArgumentError` on invalid values (including
+    when `unoptimized: true`):
+
+    - `width` and `height` must be integers in `1..8192` when `fill: false`.
+    - `quality` must be an integer in `1..100` (or `nil`, defaulting to `80` in the Plug).
+    - `format` must be one of `"webp"`, `"avif"`, `"jpg"`, or `"png"` (default `"webp"`).
+    - `upscale` must be a boolean (default `false`).
+    - `src` must be a root-relative path starting with a single `/` or an absolute
+      HTTP(S) URL with a valid host, optional port in `1..65535`, and no userinfo.
+    - Configured `:device_sizes` and `:image_sizes` lists must contain integers in `1..8192`.
+
+    Component validation does not replace Plug authorization: `:allowed_hosts`
+    only checks absolute URLs during rendering and does not grant fetch access
+    on the Plug route. Route allowlists (`:allowed_widths`, `:allowed_heights`,
+    `:allowed_qualities`, `:allowed_formats`) and `:origin` / `:allowed_origins`
+    are enforced independently by `PhoenixImage.Plug`.
     """
     use Phoenix.Component
 
+    alias PhoenixImage.Params
     alias PhoenixImage.Signing
 
     @default_device_sizes [640, 750, 828, 1080, 1200, 1920, 2048, 3840]
@@ -46,11 +68,14 @@ if Code.ensure_loaded?(Phoenix.Component) do
       doc: "Alternative text. Use an empty string for decoration."
     )
 
-    attr(:width, :integer, default: nil, doc: "HTML width and fallback request width in pixels.")
+    attr(:width, :integer,
+      default: nil,
+      doc: "HTML width and fallback request width in pixels (1–8192)."
+    )
 
     attr(:height, :integer,
       default: nil,
-      doc: "HTML height and fallback request height in pixels."
+      doc: "HTML height and fallback request height in pixels (1–8192)."
     )
 
     attr(:fill, :boolean,
@@ -65,7 +90,11 @@ if Code.ensure_loaded?(Phoenix.Component) do
       doc: "Output quality from 1 to 100. The optimizer defaults to 80."
     )
 
-    attr(:format, :string, default: "webp", values: ~w(webp avif jpg png), doc: "Output format.")
+    attr(:format, :string,
+      default: "webp",
+      values: ~w(webp avif jpg png),
+      doc: "Output format."
+    )
 
     attr(:loading, :string,
       default: "lazy",
@@ -155,38 +184,57 @@ if Code.ensure_loaded?(Phoenix.Component) do
         not fill and (not is_integer(width) or not is_integer(height)) ->
           raise ArgumentError, "width and height are required when fill is false"
 
-        not fill and (width <= 0 or height <= 0) ->
-          raise ArgumentError, "width and height must be positive integers"
-
         true ->
+          if not fill do
+            unwrap!(Params.validate_dimension(width, "width"))
+            unwrap!(Params.validate_dimension(height, "height"))
+          end
+
+          unwrap!(Params.validate_quality(Map.get(assigns, :quality)))
+          unwrap!(Params.validate_format(Map.get(assigns, :format, Params.default_format_name())))
+          unwrap!(Params.validate_upscale(Map.get(assigns, :upscale, false)))
+          validate_candidate_config!()
           validate_source_host!(assigns)
           assigns
       end
     end
 
+    defp validate_candidate_config! do
+      config = component_config()
+
+      for key <- [:device_sizes, :image_sizes] do
+        case config[key] do
+          nil -> :ok
+          sizes -> Params.validate_candidate_sizes!(key, sizes)
+        end
+      end
+    end
+
     defp validate_source_host!(assigns) do
       src = Map.fetch!(assigns, :src)
-      uri = URI.parse(src)
 
-      cond do
-        String.starts_with?(src, "/") ->
+      case Params.parse_source(src) do
+        {:ok, {:relative, _uri}} ->
           :ok
 
-        uri.scheme in ["http", "https"] and is_binary(uri.host) ->
+        {:ok, {:absolute, %URI{host: host}}} ->
           allowed_hosts =
             (Map.get(assigns, :allowed_hosts) || component_config()[:allowed_hosts] || [])
             |> Enum.map(&to_string/1)
 
-          if uri.host in allowed_hosts do
+          if host in allowed_hosts do
             :ok
           else
-            raise ArgumentError, "src host not allowed: #{uri.host}"
+            raise ArgumentError, "src host not allowed: #{host}"
           end
 
-        true ->
-          raise ArgumentError, "src must be an absolute http(s) URL or root-relative path"
+        {:error, {:bad_request, message}} ->
+          raise ArgumentError, message
       end
     end
+
+    defp unwrap!({:ok, _value}), do: :ok
+    defp unwrap!({:error, message}), do: raise(ArgumentError, message)
 
     defp build_attrs(assigns) do
       src = Map.fetch!(assigns, :src)
