@@ -95,6 +95,7 @@ defmodule PhoenixImage.MixProject do
         "guides/responsive-images.md",
         "guides/remote-images.md",
         "guides/resource-protection.md",
+        "guides/caching.md",
         "guides/telemetry.md",
         "LICENSE"
       ],
