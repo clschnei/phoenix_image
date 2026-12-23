@@ -82,25 +82,11 @@ defmodule PhoenixImage.Plug do
   """
   import Plug.Conn
 
+  alias PhoenixImage.Params
   alias PhoenixImage.Signing
 
   @behaviour Plug
   @default_cache_control "public, max-age=31536000, immutable"
-  @max_upscale_factor 2.0
-  @max_dimension 8192
-  @dimension_range 1..@max_dimension
-  @quality_range 1..100
-  @formats %{"webp" => :webp, "avif" => :avif, "jpg" => :jpg, "png" => :png}
-  @default_quality 80
-  @default_format :webp
-  @variant_allowlists [
-    allowed_widths: @dimension_range,
-    allowed_heights: @dimension_range,
-    allowed_qualities: @quality_range,
-    allowed_formats: Map.values(@formats)
-  ]
-  @source_authority ~r/\Ahttps?:\/\/([^\/?#]*)/i
-  @host_and_port ~r/\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?\z/
   @internal_error {500, "Image optimization failed"}
   @error_responses %{
     not_found: {404, "Source image not found"},
@@ -143,15 +129,10 @@ defmodule PhoenixImage.Plug do
 
     allowed_origins = if origin, do: [origin | allowed_origins], else: allowed_origins
 
-    variant_opts = Keyword.take(opts, Keyword.keys(@variant_allowlists))
+    variant_opts = Keyword.take(opts, Keyword.keys(Params.variant_allowlists()))
 
     for {key, values} <- variant_opts do
-      allowed = Keyword.fetch!(@variant_allowlists, key)
-
-      unless valid_allowlist?(values, allowed) do
-        raise ArgumentError,
-              "expected #{inspect(key)} to be a list of values in #{inspect(allowed)}"
-      end
+      Params.validate_allowlist!(key, values)
     end
 
     signing = opts[:signing]
@@ -219,11 +200,11 @@ defmodule PhoenixImage.Plug do
   end
 
   defp validate_params(%{"src" => source} = params, %{variants: variants} = opts) do
-    with {:ok, width} <- parse_dimension("Width (w)", params["w"]),
-         {:ok, height} <- parse_dimension("Height (h)", params["h"]),
-         {:ok, quality} <- parse_quality(params["q"]),
-         {:ok, format} <- parse_format(params["f"]),
-         {:ok, upscale} <- parse_upscale(params["upscale"]),
+    with {:ok, width} <- Params.parse_dimension("Width (w)", params["w"]),
+         {:ok, height} <- Params.parse_dimension("Height (h)", params["h"]),
+         {:ok, quality} <- Params.parse_quality(params["q"]),
+         {:ok, format} <- Params.parse_format(params["f"]),
+         {:ok, upscale} <- Params.parse_upscale(params["upscale"]),
          {:ok, source_uri} <- normalize_source(source, opts),
          :ok <- allow_variant(width, variants[:allowed_widths], "w"),
          :ok <- allow_variant(height, variants[:allowed_heights], "h"),
@@ -234,7 +215,7 @@ defmodule PhoenixImage.Plug do
           quality: quality,
           format: format,
           upscale: upscale,
-          max_upscale_factor: @max_upscale_factor
+          max_upscale_factor: Params.max_upscale_factor()
         ]
         |> maybe_put(:width, width)
         |> maybe_put(:height, height)
@@ -246,13 +227,6 @@ defmodule PhoenixImage.Plug do
   defp validate_params(_params, _opts),
     do: {:error, {:bad_request, "Missing 'src' parameter"}}
 
-  defp valid_allowlist?([], _allowed), do: true
-
-  defp valid_allowlist?([value | rest], allowed),
-    do: value in allowed and valid_allowlist?(rest, allowed)
-
-  defp valid_allowlist?(_values, _allowed), do: false
-
   defp allow_variant(nil, _allowed, _param), do: :ok
   defp allow_variant(_value, nil, _param), do: :ok
 
@@ -260,77 +234,28 @@ defmodule PhoenixImage.Plug do
     if value in allowed, do: :ok, else: {:error, {:forbidden, "#{param} not allowed"}}
   end
 
-  defp parse_dimension(_param, value) when value in [nil, ""], do: {:ok, nil}
-
-  defp parse_dimension(field, value) do
-    parse_integer_in_range(
-      value,
-      @dimension_range,
-      "#{field} must be a whole number from 1 to #{@max_dimension} pixels, or left blank."
-    )
-  end
-
-  defp parse_quality(value) when value in [nil, ""], do: {:ok, @default_quality}
-
-  defp parse_quality(value) do
-    parse_integer_in_range(
-      value,
-      @quality_range,
-      "Quality (q) must be a whole number from 1 to 100, or left blank."
-    )
-  end
-
-  defp parse_format(nil), do: {:ok, @default_format}
-
-  defp parse_format(value) do
-    case Map.fetch(@formats, value) do
-      {:ok, _format} = result -> result
-      :error -> {:error, {:bad_request, "f must be one of webp,avif,jpg,png"}}
-    end
-  end
-
-  defp parse_upscale(nil), do: {:ok, false}
-  defp parse_upscale("true"), do: {:ok, true}
-  defp parse_upscale("false"), do: {:ok, false}
-  defp parse_upscale(_), do: {:error, {:bad_request, "upscale must be true or false"}}
-
-  defp parse_integer_in_range(value, range, message) do
-    with true <- is_binary(value),
-         {int, ""} <- Integer.parse(value),
-         true <- int in range do
-      {:ok, int}
-    else
-      _ -> {:error, {:bad_request, message}}
-    end
-  end
-
-  defp normalize_source("//" <> _, _opts), do: invalid_source()
-
-  defp normalize_source("/" <> _ = source, %{origin: origin}) do
-    case URI.new(source) do
-      {:ok, %URI{scheme: nil, host: nil} = relative} when not is_nil(origin) ->
+  defp normalize_source(source, %{origin: origin, allowed_origins: allowed_origins}) do
+    case Params.parse_source(source) do
+      {:ok, {:relative, relative}} when not is_nil(origin) ->
         {:ok, origin |> URI.merge(relative) |> URI.to_string()}
 
-      {:ok, %URI{scheme: nil, host: nil}} ->
+      {:ok, {:relative, _relative}} ->
         forbidden_origin()
 
-      _ ->
-        invalid_source()
-    end
-  end
+      {:ok, {:absolute, uri}} ->
+        if MapSet.member?(allowed_origins, origin_key(uri)) do
+          {:ok, URI.to_string(uri)}
+        else
+          forbidden_origin()
+        end
 
-  defp normalize_source(source, %{allowed_origins: allowed_origins}) do
-    with {:ok, uri} <- parse_absolute_source(source) do
-      if MapSet.member?(allowed_origins, origin_key(uri)) do
-        {:ok, URI.to_string(uri)}
-      else
-        forbidden_origin()
-      end
+      {:error, _} = error ->
+        error
     end
   end
 
   defp parse_configured_origin!(source, option) do
-    case parse_absolute_source(source) do
+    case Params.parse_absolute_source(source) do
       {:ok, %URI{path: path, query: nil, fragment: nil} = uri} when path in [nil, "/"] ->
         uri
 
@@ -340,27 +265,6 @@ defmodule PhoenixImage.Plug do
                 "without a path, query, fragment or userinfo"
     end
   end
-
-  defp parse_absolute_source(source) when is_binary(source) do
-    case Regex.run(@source_authority, source, capture: :all_but_first) do
-      [authority] ->
-        # URI.parse/1 can discard malformed ports and silently use the default.
-        with :ok <- validate_source_authority(authority) do
-          case URI.parse(source) do
-            %URI{host: host} = uri when is_binary(host) -> {:ok, uri}
-            _ -> invalid_source()
-          end
-        end
-
-      nil ->
-        invalid_source()
-    end
-  end
-
-  defp parse_absolute_source(_source), do: invalid_source()
-
-  defp invalid_source,
-    do: {:error, {:bad_request, "src must be an absolute http(s) URL or root-relative path"}}
 
   defp forbidden_origin, do: {:error, {:forbidden, "src origin not allowed"}}
 
@@ -373,47 +277,6 @@ defmodule PhoenixImage.Plug do
       {:ok, address} -> address
       {:error, :einval} -> String.downcase(host, :ascii)
     end
-  end
-
-  defp validate_source_authority(authority) do
-    cond do
-      String.contains?(authority, "@") ->
-        {:error, {:bad_request, "src must not include userinfo"}}
-
-      valid_source_authority?(Regex.run(@host_and_port, authority, capture: :all_but_first)) ->
-        :ok
-
-      true ->
-        {:error, {:bad_request, "src must include a valid host and, if specified, a valid port"}}
-    end
-  end
-
-  defp valid_source_authority?([host]), do: valid_source_host?(host)
-
-  defp valid_source_authority?([host, port]) do
-    port = String.trim_leading(port, "0")
-
-    with true <- byte_size(port) in 1..5,
-         {number, ""} when number in 1..65_535 <- Integer.parse(port) do
-      valid_source_host?(host)
-    else
-      _ -> false
-    end
-  end
-
-  defp valid_source_authority?(nil), do: false
-
-  defp valid_source_host?("[" <> literal) do
-    address = literal |> String.trim_trailing("]") |> String.to_charlist()
-    match?({:ok, _}, :inet.parse_ipv6strict_address(address))
-  end
-
-  defp valid_source_host?(host) do
-    name = String.replace_suffix(host, ".", "")
-
-    # Keep the authority regex's reg-name characters for local names.
-    byte_size(name) <= 253 and
-      Enum.all?(String.split(name, "."), &(byte_size(&1) in 1..63))
   end
 
   defp maybe_put(opts, _key, nil), do: opts
