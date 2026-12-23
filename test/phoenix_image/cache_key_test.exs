@@ -93,6 +93,12 @@ defmodule PhoenixImage.CacheKeyTest do
       assert CacheKey.canonical_source("http://[2001:0db8:0000:0000::1]/a.jpg") ==
                CacheKey.canonical_source("http://[2001:db8::1]/a.jpg")
 
+      assert {:ok, "https://cdn.example.com/photo.jpg"} =
+               CacheKey.canonical_source("https://cdn.example.com./photo.jpg")
+
+      assert CacheKey.build!("https://cdn.example.com./photo.jpg") ==
+               CacheKey.build!("https://cdn.example.com/photo.jpg")
+
       assert CacheKey.build!("HTTPS://CDN.Example.COM:443/photo.jpg#preview") ==
                CacheKey.build!("https://cdn.example.com/photo.jpg")
     end
@@ -129,6 +135,23 @@ defmodule PhoenixImage.CacheKeyTest do
       # Empty trailing query marker is dropped
       assert CacheKey.build!("https://cdn.example.com/photo.jpg?") ==
                CacheKey.build!("https://cdn.example.com/photo.jpg")
+
+      # Valueless flag and empty-value key= are distinguished
+      assert {:ok, "https://cdn.example.com/photo.jpg?flag"} =
+               CacheKey.canonical_source("https://cdn.example.com/photo.jpg?flag")
+
+      assert {:ok, "https://cdn.example.com/photo.jpg?flag="} =
+               CacheKey.canonical_source("https://cdn.example.com/photo.jpg?flag=")
+
+      refute CacheKey.build!("https://cdn.example.com/photo.jpg?flag") ==
+               CacheKey.build!("https://cdn.example.com/photo.jpg?flag=")
+
+      # Percent-encoding casing is preserved by design
+      refute CacheKey.build!("https://cdn.example.com/a%2fb.jpg") ==
+               CacheKey.build!("https://cdn.example.com/a%2Fb.jpg")
+
+      refute CacheKey.build!("https://cdn.example.com/photo.jpg?k=a%2fb") ==
+               CacheKey.build!("https://cdn.example.com/photo.jpg?k=a%2Fb")
     end
   end
 
@@ -212,6 +235,10 @@ defmodule PhoenixImage.CacheKeyTest do
             [format: :gif],
             [upscale: "true"],
             [max_upscale_factor: 1.0],
+            [max_upscale_factor: Integer.pow(10, 400)],
+            [upscale: true, max_upscale_factor: Integer.pow(10, 400)],
+            [width: 800, width: -1],
+            [width: 800, width: 800],
             [unknown: 123],
             :not_a_keyword_list
           ] do
@@ -221,8 +248,11 @@ defmodule PhoenixImage.CacheKeyTest do
       for bad_key_opts <- [
             [namespace: ""],
             [namespace: :atom],
+            [namespace: "a", namespace: ""],
+            [namespace: "a", namespace: "a"],
             [version: ""],
             [version: 2],
+            [version: "1", version: "2"],
             [extra: "value"]
           ] do
         assert {:error, :invalid_options} = CacheKey.build(source, [], bad_key_opts)

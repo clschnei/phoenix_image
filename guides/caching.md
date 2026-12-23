@@ -44,7 +44,7 @@ absolute HTTP(S) URL without userinfo.
 | Component | Normalization |
 | --- | --- |
 | Scheme | Lowercased (`http` or `https`). Other schemes are rejected. |
-| Host | ASCII-lowercased for hostnames; canonicalized with `:inet.ntoa/1` for IPv6 literals. |
+| Host | ASCII-lowercased for hostnames (single trailing dot stripped); canonicalized with `:inet.ntoa/1` for IPv6 literals. |
 | Port | Default ports (`80` for `http`, `443` for `https`) are omitted; leading zeros are stripped from non-default ports. |
 | Path | Empty path becomes `"/"`. Path casing and percent-encoding are preserved. |
 | Query | Empty query is omitted. Pairs are split on `&`, sorted lexicographically by raw `{key, value}`, and joined with `&`. Duplicate keys, percent-encoding, nested queries, and source version parameters are preserved. |
@@ -81,8 +81,8 @@ Equivalent option lists produce identical keys:
 - Omitted options match explicit defaults (`[]` matches
   `[quality: 80, format: :webp, upscale: false]`).
 - Option order does not matter.
-- When `upscale: false`, `:max_upscale_factor` has no effect and is omitted
-  from the effective key input.
+- When `upscale: false`, `:max_upscale_factor` is still validated, but has no
+  effect and is omitted from the effective key input.
 - When `upscale: true`, integer and float representations of the same factor
   (such as `2` and `2.0`) normalize to the same value.
 

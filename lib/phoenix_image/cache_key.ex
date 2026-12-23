@@ -148,10 +148,9 @@ defmodule PhoenixImage.CacheKey do
   def canonical_source(source) when is_binary(source) do
     with true <- String.valid?(source),
          [authority] <- Regex.run(@source_authority, source, capture: :all_but_first),
-         {:ok, host, port} <- parse_authority(authority),
+         {:ok, normalized_host, port} <- parse_authority(authority),
          {:ok, %URI{scheme: scheme} = uri} when is_binary(scheme) <- parse_uri(source) do
       normalized_scheme = String.downcase(scheme, :ascii)
-      normalized_host = normalize_host(host)
       normalized_port = normalize_port(normalized_scheme, port)
       normalized_path = normalize_path(uri.path)
       normalized_query = normalize_query(uri.query)
@@ -186,7 +185,10 @@ defmodule PhoenixImage.CacheKey do
   end
 
   defp parse_host_and_port([host]) do
-    if valid_host?(host), do: {:ok, host, nil}, else: :error
+    case parse_host(host) do
+      {:ok, normalized_host} -> {:ok, normalized_host, nil}
+      :error -> :error
+    end
   end
 
   defp parse_host_and_port([host, raw_port]) do
@@ -194,23 +196,31 @@ defmodule PhoenixImage.CacheKey do
 
     with true <- byte_size(trimmed) in 1..5,
          {port, ""} when port in 1..65_535 <- Integer.parse(trimmed),
-         true <- valid_host?(host) do
-      {:ok, host, port}
+         {:ok, normalized_host} <- parse_host(host) do
+      {:ok, normalized_host, port}
     else
       _ -> :error
     end
   end
 
-  defp valid_host?("[" <> literal) do
+  defp parse_host("[" <> literal) do
     address = literal |> String.trim_trailing("]") |> String.to_charlist()
-    match?({:ok, _}, :inet.parse_ipv6strict_address(address))
+
+    case :inet.parse_ipv6strict_address(address) do
+      {:ok, parsed} -> {:ok, parsed |> :inet.ntoa() |> List.to_string()}
+      {:error, _} -> :error
+    end
   end
 
-  defp valid_host?(host) do
-    name = String.replace_suffix(host, ".", "")
+  defp parse_host(host) do
+    name = host |> String.replace_suffix(".", "") |> String.downcase(:ascii)
 
-    byte_size(name) <= 253 and
-      Enum.all?(String.split(name, "."), &(byte_size(&1) in 1..63))
+    if byte_size(name) <= 253 and
+         Enum.all?(String.split(name, "."), &(byte_size(&1) in 1..63)) do
+      {:ok, name}
+    else
+      :error
+    end
   end
 
   defp parse_uri(source) do
@@ -219,14 +229,6 @@ defmodule PhoenixImage.CacheKey do
       {:error, _} -> :error
     end
   end
-
-  defp normalize_host("[" <> literal) do
-    address = literal |> String.trim_trailing("]") |> String.to_charlist()
-    {:ok, parsed} = :inet.parse_ipv6strict_address(address)
-    parsed |> :inet.ntoa() |> List.to_string()
-  end
-
-  defp normalize_host(host), do: String.downcase(host, :ascii)
 
   defp normalize_port("http", 80), do: nil
   defp normalize_port("https", 443), do: nil
@@ -265,7 +267,7 @@ defmodule PhoenixImage.CacheKey do
 
   defp normalize_transform_opts(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts),
-         true <- Enum.all?(Keyword.keys(opts), &(&1 in @transform_keys)),
+         true <- valid_option_keys?(opts, @transform_keys),
          {:ok, width} <- normalize_dimension(Keyword.get(opts, :width)),
          {:ok, height} <- normalize_dimension(Keyword.get(opts, :height)),
          {:ok, quality} <- normalize_quality(Keyword.get(opts, :quality, @default_quality)),
@@ -305,17 +307,31 @@ defmodule PhoenixImage.CacheKey do
   defp normalize_upscale(value) when is_boolean(value), do: {:ok, value}
   defp normalize_upscale(_), do: :error
 
-  defp normalize_max_upscale_factor(false, factor) when is_number(factor) and factor > 1.0,
-    do: {:ok, nil}
+  defp normalize_max_upscale_factor(false, factor) when is_number(factor) and factor > 1.0 do
+    case to_finite_float(factor) do
+      {:ok, _float} -> {:ok, nil}
+      :error -> :error
+    end
+  end
 
-  defp normalize_max_upscale_factor(true, factor) when is_number(factor) and factor > 1.0,
-    do: {:ok, :erlang.float_to_binary(factor * 1.0, [:compact, decimals: 10])}
+  defp normalize_max_upscale_factor(true, factor) when is_number(factor) and factor > 1.0 do
+    case to_finite_float(factor) do
+      {:ok, float} -> {:ok, :erlang.float_to_binary(float, [:compact, decimals: 10])}
+      :error -> :error
+    end
+  end
 
   defp normalize_max_upscale_factor(_, _), do: :error
 
+  defp to_finite_float(factor) do
+    {:ok, factor * 1.0}
+  rescue
+    ArithmeticError -> :error
+  end
+
   defp normalize_key_opts(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts),
-         true <- Enum.all?(Keyword.keys(opts), &(&1 in @key_opt_keys)),
+         true <- valid_option_keys?(opts, @key_opt_keys),
          {:ok, namespace} <- normalize_label(Keyword.get(opts, :namespace, @default_namespace)),
          {:ok, version} <-
            normalize_label(Keyword.get(opts, :version, @default_transform_version)) do
@@ -326,6 +342,11 @@ defmodule PhoenixImage.CacheKey do
   end
 
   defp normalize_key_opts(_), do: {:error, :invalid_options}
+
+  defp valid_option_keys?(opts, allowed_keys) do
+    keys = Keyword.keys(opts)
+    Enum.all?(keys, &(&1 in allowed_keys)) and length(keys) == length(Enum.uniq(keys))
+  end
 
   defp normalize_label(value) when is_binary(value) and byte_size(value) > 0 do
     if String.valid?(value), do: {:ok, value}, else: :error
