@@ -167,11 +167,13 @@ keyed by `PhoenixImage.CacheKey`.
 - **Failure recovery and retries:** If the leader dies before completing, its
   admission worker is terminated as usual and the coalescer promotes the next
   live waiter to start a fresh attempt (or reclaims the key if no waiters
-  remain). If the leader raises, throws, or exits explicitly, waiting
-  followers receive `{:error, :unavailable}`, the key is reclaimed, and the
-  exception is re-raised in the leader. Failed results are shared only with
-  callers waiting on that flight and are never cached, so subsequent requests
-  retry cleanly.
+  remain). Because the promoted follower starts a fresh admission run with a new
+  `queue_timeout`, its total pre-fetch wait can approach 2× `queue_timeout`;
+  account for this when sizing HTTP request timeouts. If the leader raises,
+  throws, or exits explicitly, waiting followers receive
+  `{:error, :unavailable}`, the key is reclaimed, and the exception is re-raised
+  in the leader. Failed results are shared only with callers waiting on that
+  flight and are never cached, so subsequent requests retry cleanly.
 - **Caching disabled:** Coalescing operates strictly on in-flight work in
   memory, so it protects bursts even when response caching is disabled.
 - **Invalid inputs:** Requests whose source URL or options cannot produce a

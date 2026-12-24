@@ -349,6 +349,80 @@ defmodule PhoenixImage.CoalescerTest do
 
       wait_for_clean_state(Coalescer)
     end
+
+    @tag settings: [max_concurrent_jobs: 1, max_queued_jobs: 5, queue_timeout: 5_000]
+    test "unauthorized Plug requests return 403 without joining an in-flight job", %{url: url} do
+      secret = signing_key()
+      Application.put_env(:phx_image, :test_coalescer_signing_key, secret)
+      on_exit(fn -> Application.delete_env(:phx_image, :test_coalescer_signing_key) end)
+
+      source = url <> "/hold/auth"
+      key = key_for(source, format: :png)
+
+      leader = Task.async(fn -> Optimizer.process(source, format: :png) end)
+      assert_receive {:fetch, "/hold/auth", _, 1, upstream}, @timeout
+
+      # Invalid signature
+      signed_plug = PhoenixImage.Plug.init(origin: url, signing: {TestSigner, :key})
+
+      bad_sig_conn =
+        conn(:get, "/images/optimize", %{"src" => "/hold/auth", "f" => "png"})
+        |> PhoenixImage.Plug.call(signed_plug)
+
+      assert %{status: 403, halted: true} = bad_sig_conn
+
+      # Disallowed origin
+      other_origin_plug = PhoenixImage.Plug.init(origin: "https://allowed.example.com")
+
+      bad_origin_conn =
+        conn(:get, "/images/optimize", %{"src" => source, "f" => "png"})
+        |> PhoenixImage.Plug.call(other_origin_plug)
+
+      assert %{status: 403, halted: true} = bad_origin_conn
+
+      # Disallowed variant
+      variant_plug = PhoenixImage.Plug.init(origin: url, allowed_formats: [:webp])
+
+      bad_variant_conn =
+        conn(:get, "/images/optimize", %{"src" => "/hold/auth", "f" => "png"})
+        |> PhoenixImage.Plug.call(variant_plug)
+
+      assert %{status: 403, halted: true} = bad_variant_conn
+
+      # None of the unauthorized requests joined the flight.
+      assert %{waiters: []} = Map.fetch!(:sys.get_state(Coalescer).flights, key)
+      refute_received {:fetch, "/hold/auth", _, 2, _}
+
+      send(upstream, :respond)
+      assert {:ok, _, "image/png", _} = Task.await(leader, @timeout)
+      wait_for_clean_state(Coalescer)
+    end
+  end
+
+  describe "Application coalescer wiring across modes" do
+    @tag settings: [
+           mode: :protected,
+           max_queued_jobs: 99,
+           queue_timeout: 99_000,
+           fetch: [max_queued: 7, queue_timeout: 1_234]
+         ]
+    test "protected mode passes fetch queue limits to Coalescer" do
+      state = :sys.get_state(Coalescer)
+      assert state.max_waiters == 7
+      assert state.wait_timeout == 1_234
+    end
+
+    @tag settings: [
+           mode: :adaptive,
+           max_queued_jobs: 99,
+           queue_timeout: 99_000,
+           fetch: [max_queued: 3, queue_timeout: 2_345]
+         ]
+    test "adaptive mode passes fetch queue limits to Coalescer" do
+      state = :sys.get_state(Coalescer)
+      assert state.max_waiters == 3
+      assert state.wait_timeout == 2_345
+    end
   end
 
   describe "Coalescer direct bounds and failure semantics" do
@@ -430,6 +504,91 @@ defmodule PhoenixImage.CoalescerTest do
 
       assert :recovered = Coalescer.run("key:boom", fn -> :recovered end, server)
       wait_for_clean_state(server)
+    end
+
+    test "returns {:leader, _} and {:error, _} results to followers verbatim" do
+      server =
+        start_supervised!(
+          {Coalescer, name: :test_coalescer_tuple, max_waiters: 2, wait_timeout: 5_000}
+        )
+
+      test = self()
+
+      for {key, value} <- [
+            {"key:leader-tuple", {:leader, :payload}},
+            {"key:err", {:error, :custom}}
+          ] do
+        leader =
+          Task.async(fn ->
+            Coalescer.run(
+              key,
+              fn ->
+                send(test, {:leader_in, key, self()})
+
+                receive do
+                  :finish -> value
+                end
+              end,
+              server
+            )
+          end)
+
+        assert_receive {:leader_in, ^key, leader_pid}, @timeout
+
+        follower =
+          Task.async(fn ->
+            Coalescer.run(key, fn -> flunk("follower must not execute fun") end, server)
+          end)
+
+        wait_for_waiters(server, key, 1)
+
+        send(leader_pid, :finish)
+
+        assert Task.await(leader, @timeout) == value
+        assert Task.await(follower, @timeout) == value
+        wait_for_clean_state(server)
+      end
+    end
+
+    test "solo leader kill reclaims flights and monitors" do
+      server =
+        start_supervised!(
+          {Coalescer, name: :test_coalescer_solo, max_waiters: 2, wait_timeout: 5_000}
+        )
+
+      test = self()
+
+      {leader, leader_ref} =
+        spawn_monitor(fn ->
+          Coalescer.run(
+            "key:solo",
+            fn ->
+              send(test, :solo_started)
+
+              receive do
+                :never -> :ok
+              end
+            end,
+            server
+          )
+        end)
+
+      assert_receive :solo_started, @timeout
+      assert map_size(:sys.get_state(server).flights) == 1
+      assert map_size(:sys.get_state(server).monitors) == 1
+
+      Process.exit(leader, :kill)
+      assert_receive {:DOWN, ^leader_ref, :process, ^leader, :killed}, @timeout
+      wait_for_clean_state(server)
+    end
+
+    test "rejects invalid max_waiters and wait_timeout on startup" do
+      Process.flag(:trap_exit, true)
+
+      assert {:error, _} = Coalescer.start_link(name: :bad_max_waiters, max_waiters: -1)
+      assert {:error, _} = Coalescer.start_link(name: :bad_max_waiters_type, max_waiters: :many)
+      assert {:error, _} = Coalescer.start_link(name: :bad_wait_timeout, wait_timeout: 0)
+      assert {:error, _} = Coalescer.start_link(name: :bad_wait_timeout_neg, wait_timeout: -5)
     end
   end
 end
