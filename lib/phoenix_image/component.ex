@@ -51,8 +51,10 @@ if Code.ensure_loaded?(Phoenix.Component) do
     Renders an `<img>` with an optimized `src` and width-based `srcset`.
 
     Supply both positive dimensions or use `fill` with neither. Without `sizes`
-    or `fill`, candidates come from `image_sizes` up to the requested width,
-    including that width. Otherwise the component uses `device_sizes`.
+    or `fill`, candidates include `image_sizes` up to twice the requested width
+    along with the `1×` and `2×` widths, and `sizes` defaults to `"\#{width}px"`
+    so high-density screens can select the `2×` candidate while keeping rendered
+    CSS dimensions stable. Otherwise the component uses `device_sizes`.
 
     Pass `intrinsic_width` (and optionally `intrinsic_height`) so `srcset`
     descriptors never exceed the width the optimizer can return. When
@@ -173,6 +175,10 @@ if Code.ensure_loaded?(Phoenix.Component) do
 
     - Without `:intrinsic_width`, both `:srcset` and `:sizes` are omitted and
       the optimized fallback `:src` is preserved.
+    - For fixed-size images (without `:sizes` or `:fill`), candidate widths
+      include `:image_sizes` up to `2×` `:width` along with both the `1×` and
+      `2×` widths, and `:sizes` defaults to `"\#{width}px"` so high-density
+      displays can pick the `2×` candidate. Otherwise `:device_sizes` is used.
     - With `:intrinsic_width` (and optional `:intrinsic_height`), candidate
       widths are capped to the maximum output width allowed by `:upscale`
       (`1.0×` when `false`, `2.0×` when `true`), the default `8192` pixel
@@ -331,17 +337,29 @@ if Code.ensure_loaded?(Phoenix.Component) do
 
         _intrinsic_width ->
           src = Map.fetch!(assigns, :src)
+          width = Map.get(assigns, :width)
 
           srcset =
             assigns
             |> srcset_widths(fill)
-            |> Enum.map_join(", ", fn width ->
-              "#{optimize_url(src, width, nil, assigns, url_builder)} #{width}w"
+            |> Enum.map_join(", ", fn w ->
+              "#{optimize_url(src, w, nil, assigns, url_builder)} #{w}w"
             end)
 
-          Map.put(attrs, :srcset, srcset)
+          attrs
+          |> Map.put(:srcset, srcset)
+          |> maybe_put_fixed_sizes(fill, width)
       end
     end
+
+    defp maybe_put_fixed_sizes(attrs, false, width) when is_integer(width) do
+      case Map.get(attrs, :sizes) do
+        sizes when is_binary(sizes) and sizes != "" -> attrs
+        _ -> Map.put(attrs, :sizes, "#{width}px")
+      end
+    end
+
+    defp maybe_put_fixed_sizes(attrs, _fill, _width), do: attrs
 
     defp srcset_widths(assigns, fill) do
       config = component_config()
@@ -356,7 +374,8 @@ if Code.ensure_loaded?(Phoenix.Component) do
 
           is_integer(width) ->
             image_sizes = config[:image_sizes] || @default_image_sizes
-            Enum.filter([width | image_sizes], &(&1 <= width))
+            target_max = width * 2
+            Enum.filter([width, target_max | image_sizes], &(&1 <= target_max))
 
           true ->
             config[:device_sizes] || @default_device_sizes

@@ -255,13 +255,13 @@ defmodule PhoenixImage.SigningTest do
     refute html =~ @secret
 
     candidates = for candidate <- String.split(srcset, ", "), do: String.split(candidate)
-    assert [[_, "40w"], [_, "60w"], [_, "80w"]] = candidates
+    assert [[_, "40w"], [_, "60w"], [_, "80w"], [_, "160w"]] = candidates
 
     opts =
       ImagePlug.init(
         signing: @provider,
         origin: origin,
-        allowed_widths: [40, 60, 80],
+        allowed_widths: [40, 60, 80, 160],
         allowed_heights: [40],
         allowed_qualities: [70],
         allowed_formats: [:webp]
@@ -282,8 +282,13 @@ defmodule PhoenixImage.SigningTest do
         {params["w"], params["h"], expiry}
       end
 
-    assert [{"80", "40", expiry}, {"40", nil, expiry}, {"60", nil, expiry}, {"80", nil, expiry}] =
-             verified
+    assert [
+             {"80", "40", expiry},
+             {"40", nil, expiry},
+             {"60", nil, expiry},
+             {"80", nil, expiry},
+             {"160", nil, expiry}
+           ] = verified
   end
 
   defp sign(params, opts \\ []) do
