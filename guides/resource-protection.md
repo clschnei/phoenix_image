@@ -214,6 +214,35 @@ saturation. Neither mode changes global libvips thread settings.
    (32 per output pixel for AVIF) before decoding. This is a starting
    allowance for decode, resize and encode, not a prediction of peak RSS.
 
+## Input and output format matrix
+
+Protected and adaptive modes only admit an input format when all four checks
+can be enforced before decoding: **bounded metadata inspection** within
+`probe_bytes`, reliable **single-page verification**, a bounded **memory
+estimate**, and **decoder agreement** with the probed dimensions.
+
+| Format | Static input | Protected / adaptive input | Output | Decision & rationale |
+| --- | --- | --- | --- | --- |
+| JPEG (`.jpg`, `.jpeg`) | Yes | Single-image (SOF0/1/2; rejects MPF) | Yes | **Supported.** Bounded prefix scan through SOS; decoder dimensions and `pages == 1` verified. |
+| PNG (`.png`) | Yes | Single-image (rejects APNG `acTL`) | Yes | **Supported.** Bounded prefix scan through first `IDAT`; decoder dimensions and `pages == 1` verified. |
+| WebP (`.webp`) | Yes | Single-image (VP8/VP8L/VP8X; rejects animated VP8X) | Yes | **Supported.** Bounded prefix scan; decoder dimensions and `pages == 1` verified. |
+| AVIF (`.avif`) | If libvips decodes it | Rejected (`:unsupported_input`, HTTP 415) | Yes, if libvips exposes an in-memory AVIF encoder | **Deferred as input.** ISOBMFF `meta` boxes can appear after `mdat`; `ispe` extents do not reliably reflect derived items (`grid`/overlay), `clap` crops, or `irot` rotation; multi-page AVIF shares the same `ftyp` brands (`avif`/`mif1`/`miaf`) as single-image AVIF; libheif tile/auxiliary decode memory is not bounded by the current pixel estimate. |
+| HEIC / HEIF (`.heic`, `.heif`) | If libvips decodes it | Rejected (`:unsupported_input`, HTTP 415) | No | **Deferred.** Same ISOBMFF/libheif container risks as AVIF, plus optional HEVC codec availability. |
+| GIF (`.gif`) | If libvips decodes it | Rejected (`:unsupported_input`, HTTP 415) | No | **Deferred.** GIF headers carry no page count; confirming single-frame requires scanning all sub-blocks to the trailer (`0x3B`), which can exceed `probe_bytes`, and frame descriptors can disagree with the Logical Screen Descriptor. |
+| TIFF (`.tif`, `.tiff`) | If libvips decodes it | Rejected (`:unsupported_input`, HTTP 415) | No | **Deferred.** IFDs can reside anywhere in the file (often after pixel data), so bounded prefix inspection cannot reliably read dimensions or page counts. |
+| JPEG XL (`.jxl`) | If libvips decodes it | Rejected (`:unsupported_input`, HTTP 415) | No | **Deferred.** Not present in the baseline libvips build used for evaluation (`8.18.3`). |
+| SVG (`.svg`) | If libvips decodes it | Rejected (`:unsupported_input`, HTTP 415) | No | **Deferred.** Vector XML format with no inherent raster bounds or page count and higher parser/resource-exhaustion risk; omitted from the baseline libvips build (`8.18.3`). |
+| BMP (`.bmp`) | If libvips decodes it | Rejected (`:unsupported_input`, HTTP 415) | No | **Deferred.** Not present in the baseline libvips build used for evaluation (`8.18.3`). |
+
+Revisit a deferred input format only with a bounded parser, explicit single-page
+and decoder-agreement checks, codec-specific memory accounting, and regression
+tests using valid, multi-page, and malformed fixtures.
+
+> Note: On Vix 0.41.0 / libvips 8.18.3, `Vix.Vips.Foreign.find_save_buffer(".avif")`
+> returns an error even when `libheif` can write `.avif` buffers via `Image.write/3`,
+> so `PhoenixImage.Optimizer` currently reports `:encoder_unavailable` (HTTP 500)
+> for `format: :avif` on builds with that registry layout.
+
 Each stage has strict FIFO admission, its own queue capacity and a separate
 waiting deadline including controller mailbox time. A large job can hold up
 smaller jobs. An estimate above the configured budget fails immediately;
