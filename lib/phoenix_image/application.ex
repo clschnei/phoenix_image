@@ -14,18 +14,34 @@ defmodule PhoenixImage.Application do
 
   defp children(:static) do
     with {:ok, settings} <- settings() do
-      {:ok, [{Task.Supervisor, name: PhoenixImage.Jobs}, {PhoenixImage.Admission, settings}]}
+      coalescer = %{
+        max_waiters: settings.max_queued_jobs,
+        wait_timeout: settings.queue_timeout
+      }
+
+      {:ok,
+       [
+         {Task.Supervisor, name: PhoenixImage.Jobs},
+         {PhoenixImage.Coalescer, coalescer},
+         {PhoenixImage.Admission, settings}
+       ]}
     end
   end
 
   defp children(mode) when mode in [:protected, :adaptive] do
     with {:ok, settings} <- PhoenixImage.Limits.load(Application.get_all_env(:phx_image)) do
+      coalescer = %{
+        max_waiters: settings.fetch.max_queued,
+        wait_timeout: settings.fetch.queue_timeout
+      }
+
       {:ok,
        [
          {Finch,
           name: PhoenixImage.HTTP,
           pools: %{default: [size: settings.fetch.max_concurrent, pool_max_idle_time: 60_000]}},
          {Task.Supervisor, name: PhoenixImage.Jobs},
+         {PhoenixImage.Coalescer, coalescer},
          {PhoenixImage.Protected, Map.put(settings, :mode, mode)}
        ]}
     end
