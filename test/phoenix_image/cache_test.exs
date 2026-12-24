@@ -117,6 +117,18 @@ defmodule PhoenixImage.CacheTest do
       assert_raise ArgumentError, fn -> Cache.normalize!({MemoryCache, ttl: 0}) end
       assert_raise ArgumentError, fn -> Cache.normalize!({MemoryCache, ttl: -10}) end
       assert_raise ArgumentError, fn -> Cache.normalize!({MemoryCache, ttl: "60"}) end
+
+      assert_raise ArgumentError, fn ->
+        Cache.normalize!({MemoryCache, namespace: "a", namespace: "b"})
+      end
+
+      assert_raise ArgumentError, fn ->
+        Cache.normalize!({MemoryCache, version: "1", version: "2"})
+      end
+
+      assert_raise ArgumentError, fn ->
+        Cache.normalize!({MemoryCache, ttl: 100, ttl: 200})
+      end
     end
   end
 
@@ -134,6 +146,29 @@ defmodule PhoenixImage.CacheTest do
       assert conn2.status == 200
       assert conn1.resp_body == conn2.resp_body
       assert fetch_count(counter) == 2
+    end
+
+    test "explicit cache: false disables caching for Plug and Optimizer", %{
+      base_url: base_url,
+      image_url: image_url,
+      counter: counter
+    } do
+      plug_opts = ImagePlug.init(origin: base_url, cache: false)
+
+      conn1 = ImagePlug.call(conn(:get, "/", %{"src" => "/image.png", "w" => "40"}), plug_opts)
+      conn2 = ImagePlug.call(conn(:get, "/", %{"src" => "/image.png", "w" => "40"}), plug_opts)
+
+      assert conn1.status == 200
+      assert conn2.status == 200
+      assert fetch_count(counter) == 2
+
+      assert {:ok, _bin, "image/webp", _meta} =
+               Optimizer.process(image_url, width: 40, cache: false)
+
+      assert {:ok, _bin, "image/webp", _meta} =
+               Optimizer.process(image_url, width: 40, cache: false)
+
+      assert fetch_count(counter) == 4
     end
 
     test "enabled cache serves miss then hit with one upstream fetch", %{
@@ -276,7 +311,9 @@ defmodule PhoenixImage.CacheTest do
                 {:exit, :noproc},
                 {:throw, :bad_state},
                 {:return, {:ok, %{binary: :corrupt, mime_type: "image/webp", metadata: %{}}}},
-                {:return, {:ok, %{binary: "ok", mime_type: "image/webp", metadata: %{}}}}
+                {:return, {:ok, %{binary: "ok", mime_type: "image/webp", metadata: %{}}}},
+                {:return,
+                 {:ok, %{binary: "ok", mime_type: "", metadata: %{upscale_skipped: false}}}}
               ],
               1
             ) do
@@ -301,7 +338,8 @@ defmodule PhoenixImage.CacheTest do
                 {:error, :disk_full},
                 {:raise, "write failed"},
                 {:exit, :killed},
-                {:throw, :overflow}
+                {:throw, :overflow},
+                {:return, :unexpected}
               ],
               1
             ) do

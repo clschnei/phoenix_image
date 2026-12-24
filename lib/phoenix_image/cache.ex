@@ -74,6 +74,7 @@ defmodule PhoenixImage.Cache do
   @type normalized :: {adapter(), keyword(), adapter_opts()} | nil
 
   @key_option_keys [:namespace, :version]
+  @reserved_option_keys [:namespace, :version, :ttl]
 
   @doc """
   Looks up a cached image variant by opaque `key`.
@@ -105,6 +106,7 @@ defmodule PhoenixImage.Cache do
       raise ArgumentError, "expected :cache options to be a keyword list"
     end
 
+    reject_duplicate_keys!(opts, @reserved_option_keys)
     validate_label!(opts, :namespace)
     validate_label!(opts, :version)
     validate_ttl!(opts[:ttl])
@@ -127,7 +129,7 @@ defmodule PhoenixImage.Cache do
   def fetch({adapter, _key_opts, adapter_opts}, key) do
     case adapter.get(key, adapter_opts) do
       {:ok, %{binary: binary, mime_type: mime_type, metadata: metadata}}
-      when is_binary(binary) and is_binary(mime_type) ->
+      when is_binary(binary) and is_binary(mime_type) and byte_size(mime_type) > 0 ->
         if valid_metadata?(metadata) do
           {:ok, binary, mime_type, metadata}
         else
@@ -175,6 +177,16 @@ defmodule PhoenixImage.Cache do
 
   defp valid_metadata?(%{upscale_skipped: skipped}) when is_boolean(skipped), do: true
   defp valid_metadata?(_), do: false
+
+  defp reject_duplicate_keys!(opts, keys) do
+    Enum.each(keys, fn key ->
+      case Keyword.get_values(opts, key) do
+        [] -> :ok
+        [_] -> :ok
+        _multiple -> raise ArgumentError, "duplicate :cache option #{inspect(key)}"
+      end
+    end)
+  end
 
   defp validate_label!(opts, key) do
     case Keyword.fetch(opts, key) do

@@ -38,8 +38,9 @@ Options accepted in `{module, opts}`:
 - `:version` — passed to `PhoenixImage.CacheKey.build/3` to invalidate entries
   when transform or encoder behaviour changes.
 - `:ttl` — positive integer (milliseconds) or `:infinity`, forwarded to the
-  adapter's `put/3` callback.
-- Any other keyword options are forwarded unchanged to `get/2` and `put/3`.
+  adapter in `opts` alongside any other adapter options (used by `put/3`).
+- Any other keyword options are forwarded unchanged to both `get/2` and `put/3`
+  (only `:namespace` and `:version` are stripped before invoking the adapter).
 
 Passing `cache: MyApp.ImageCache` is equivalent to `{MyApp.ImageCache, []}`.
 Passing `cache: nil` or `cache: false` disables caching.
@@ -84,6 +85,11 @@ end
   exceptions, throws, or exits degrade safely. A failed lookup behaves as
   `:miss` (fetching and optimizing from the origin). A failed store is ignored
   so the valid response is still returned.
+- **Key-build fallback:** When `PhoenixImage.CacheKey.build/3` returns
+  `{:error, _reason}` (for example, a direct
+  `PhoenixImage.Optimizer.process/2` call with an out-of-range `:quality`,
+  unknown `:format`, or a source URL containing userinfo), caching is bypassed
+  and the pipeline runs directly without calling the adapter.
 - **Policy changes:** `PhoenixImage.Plug` applies its current authorization,
   variant allowlists, signing verification, and `:cache_control` header on
   every request—including cache hits. Tightening an allowlist, removing an

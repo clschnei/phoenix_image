@@ -92,7 +92,11 @@ defmodule PhoenixImage.Optimizer do
     `module`, or `{module, opts}`); defaults to `nil` (disabled). When enabled,
     dimensions are validated before lookup, cache hits bypass admission and
     upstream fetching, only successful results are stored, and adapter errors
-    degrade safely. See [caching](guides/caching.md).
+    degrade safely. If `PhoenixImage.CacheKey.build/3` returns
+    `{:error, _reason}` (for example, a direct call with an out-of-range
+    `:quality`, unknown `:format`, or a source URL containing userinfo),
+    caching is bypassed and the pipeline runs directly. See
+    [caching](guides/caching.md).
 
   Returns:
 
