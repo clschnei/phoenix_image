@@ -398,5 +398,51 @@ defmodule PhoenixImage.TelemetryTest do
         )
       end
     end
+
+    test "emits leader telemetry when a waiter is promoted after a leader crash" do
+      server =
+        start_supervised!(
+          {Coalescer, name: :telemetry_coalescer_promote, max_waiters: 1, wait_timeout: 1_000}
+        )
+
+      test = self()
+
+      {leader_pid, leader_ref} =
+        spawn_monitor(fn ->
+          Coalescer.run(
+            "secret-promote-key",
+            fn ->
+              send(test, {:leader_started, self()})
+
+              receive do
+                :never -> :ok
+              end
+            end,
+            server
+          )
+        end)
+
+      assert_receive {:leader_started, ^leader_pid}, @timeout
+
+      waiter =
+        Task.async(fn ->
+          Coalescer.run("secret-promote-key", fn -> {:ok, :promoted} end, server)
+        end)
+
+      wait_for_waiters(server, "secret-promote-key", 1)
+
+      Process.exit(leader_pid, :kill)
+      assert_receive {:DOWN, ^leader_ref, :process, ^leader_pid, :killed}, @timeout
+
+      assert {:ok, :promoted} = Task.await(waiter, @timeout)
+
+      coalesce_events = collect_events([:phoenix_image, :coalesce])
+
+      assert [{%{count: 1, duration_ms: ms}, %{role: :leader, outcome: :completed}}] =
+               coalesce_events
+
+      assert is_integer(ms) and ms >= 0
+      assert_no_sensitive_data(coalesce_events, ["secret-promote-key"])
+    end
   end
 end

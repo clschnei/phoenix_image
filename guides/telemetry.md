@@ -72,9 +72,9 @@ Coalescing runs even when response caching is disabled.
 
 | `role` | `outcome` | Timing measurement | `reason` | Meaning |
 | --- | --- | --- | --- | --- |
-| `:leader` | `:completed` | `duration_ms` | — | Caller executed the shared work and returned normally (including promoted waiters that took over after a leader crash). |
+| `:leader` | `:completed` | `duration_ms` | — | Caller executed the shared work and returned normally, including `{:error, reason}` tuples such as upstream failures (and promoted waiters that took over after a leader crash). |
 | `:leader` | `:error` | `duration_ms` | `:exception`, `:exit`, `:throw` | Leader raised, exited, or threw; waiting followers received `{:error, :unavailable}` and the exception was re-raised. |
-| `:follower` | `:shared` | `wait_ms` | — | Caller waited for the leader and reused its result without acquiring an extra admission permit or fetching upstream. |
+| `:follower` | `:shared` | `wait_ms` | — | Caller waited for the leader and reused its result (including `{:error, reason}` tuples) without acquiring an extra admission permit or fetching upstream. |
 | `:follower` | `:rejected` | `wait_ms` | `:busy`, `:queue_timeout`, `:unavailable` | Caller could not join or finish waiting on the in-flight job. |
 
 ### Stages

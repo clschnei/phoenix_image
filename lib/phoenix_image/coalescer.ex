@@ -93,16 +93,23 @@ defmodule PhoenixImage.Coalescer do
   defp execute_as_leader(server, key, token, fun) do
     started_at = now()
 
-    try do
-      result = fun.()
-      duration_ms = now() - started_at
-      complete(server, key, token, result)
-      emit_telemetry(:leader, :completed, nil, %{count: 1, duration_ms: duration_ms})
-      result
-    catch
-      kind, reason ->
-        duration_ms = now() - started_at
-        stacktrace = __STACKTRACE__
+    outcome =
+      try do
+        {:ok, fun.()}
+      catch
+        kind, reason ->
+          {:caught, kind, reason, __STACKTRACE__}
+      end
+
+    duration_ms = now() - started_at
+
+    case outcome do
+      {:ok, result} ->
+        complete(server, key, token, result)
+        emit_telemetry(:leader, :completed, nil, %{count: 1, duration_ms: duration_ms})
+        result
+
+      {:caught, kind, reason, stacktrace} ->
         complete(server, key, token, {:error, :unavailable})
         emit_telemetry(:leader, :error, catch_reason(kind), %{count: 1, duration_ms: duration_ms})
         :erlang.raise(kind, reason, stacktrace)
