@@ -69,7 +69,7 @@ source (or `2×` the source when `upscale={true}`) is clamped and deduplicated.
 ## Prioritize a hero image
 
 ```heex
-<div style="aspect-ratio: 3 / 1;">
+<div style="position: relative; aspect-ratio: 3 / 1; overflow: hidden;">
   <.image
     src="/images/ridge.jpg"
     alt="Snow falling over the ridge"
@@ -78,15 +78,60 @@ source (or `2×` the source when `upscale={true}`) is clamped and deduplicated.
     intrinsic_height={800}
     sizes="100vw"
     preload={true}
-    style="width: 100%; height: 100%; object-fit: cover;"
   />
 </div>
 ```
 
-`fill` omits HTML dimensions and selects `device_sizes`. The container reserves
-the space, and `object-fit: cover` crops the displayed image in the browser.
-`preload` sets `loading="eager"` and `fetchpriority="high"` on the image.
-Reserve this for important images visible on first load.
+`fill` omits HTML dimensions, selects `device_sizes`, and applies default
+inline fill styles so the image occupies the reserved container before and
+after load. `preload` sets `loading="eager"` and `fetchpriority="high"` on the
+image. Reserve this for important images visible on first load.
+
+## Container fill contract
+
+When `fill={true}`, ownership is split cleanly between the component and the
+caller:
+
+- **Component owns** positioning and default sizing/fit on the `<img>` via
+  inline styles:
+  `position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;`.
+  Because these styles are rendered inline, `fill` works without shipping a
+  library stylesheet and prevents the image from collapsing or shifting layout
+  while loading.
+- **Caller owns** the parent container. It must establish a positioning context
+  (`position: relative`, `absolute`, `fixed`, or `sticky`) and reserve a
+  non-zero box (for example via `aspect-ratio`, explicit `width`/`height`, or
+  flex/grid track sizing). Add `overflow: hidden` on the parent when clipping
+  to rounded corners.
+- **User `class` and `style` are preserved**: `class` attributes are forwarded
+  untouched, and declarations in `style` are merged after the defaults,
+  replacing matching property names case-insensitively. Because inline `style`
+  has higher CSS specificity than class selectors, override fill defaults (such
+  as `object-fit` or `object-position`) via the `style` attribute rather than
+  utility classes:
+
+```heex
+<div style="position: relative; aspect-ratio: 16 / 9; overflow: hidden;" class="rounded-lg">
+  <.image
+    src="/images/diagram.png"
+    alt="Architecture diagram"
+    fill={true}
+    intrinsic_width={1600}
+    intrinsic_height={900}
+    sizes="(max-width: 768px) 100vw, 768px"
+    class="bg-slate-50"
+    style="object-fit: contain; object-position: top center;"
+  />
+</div>
+```
+
+This keeps `position: absolute; inset: 0; width: 100%; height: 100%;`,
+replaces `object-fit: cover` with `object-fit: contain`, appends
+`object-position: top center;`, and preserves `class="bg-slate-50"`.
+
+- **Conflicting dimensions are rejected**: passing `width` or `height` alongside
+  `fill={true}` (either directly or via global attributes) raises
+  `ArgumentError`.
 
 ## Customize candidate widths
 

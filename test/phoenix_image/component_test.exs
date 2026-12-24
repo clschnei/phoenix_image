@@ -140,14 +140,136 @@ defmodule PhoenixImage.ComponentTest do
   end
 
   test "fill disallows width/height", %{image_url: image_url} do
-    assert_raise ArgumentError, "fill=true cannot be used with width/height", fn ->
+    for extra <- [
+          [width: 100],
+          [height: 50],
+          [width: 100, height: 50],
+          [width: 0],
+          [rest: %{width: 100}],
+          [rest: %{height: 50}],
+          [rest: %{"width" => 100}],
+          [rest: %{"height" => 50}]
+        ] do
+      assert_raise ArgumentError, "fill=true cannot be used with width/height", fn ->
+        Component.image_attrs([src: image_url, alt: "Red box", fill: true] ++ extra)
+      end
+    end
+
+    attrs =
       Component.image_attrs(
         src: image_url,
         alt: "Red box",
         fill: true,
-        width: 100
+        width: nil,
+        height: nil,
+        rest: %{width: nil}
       )
+
+    refute Map.has_key?(attrs, :width)
+    refute Map.has_key?(attrs, :height)
+  end
+
+  test "fill applies default inline style contract and omits dimensions", %{
+    image_url: image_url
+  } do
+    default_style =
+      "position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;"
+
+    attrs = Component.image_attrs(src: image_url, alt: "Hero", fill: true)
+
+    assert attrs.style == default_style
+    refute Map.has_key?(attrs, :width)
+    refute Map.has_key?(attrs, :height)
+
+    unoptimized =
+      Component.image_attrs(src: image_url, alt: "Hero", fill: true, unoptimized: true)
+
+    assert unoptimized.src == image_url
+    assert unoptimized.style == default_style
+
+    html =
+      render_component(&Component.image/1,
+        src: image_url,
+        alt: "Hero",
+        fill: true,
+        intrinsic_width: 200,
+        intrinsic_height: 100,
+        sizes: "100vw"
+      )
+
+    assert html =~ ~s(style="#{default_style}")
+    refute html =~ ~s( width=")
+    refute html =~ ~s( height=")
+  end
+
+  test "fill preserves user class and merges style overrides without clobbering defaults", %{
+    image_url: image_url
+  } do
+    html =
+      render_component(&Component.image/1,
+        src: image_url,
+        alt: "Diagram",
+        fill: true,
+        class: "rounded-lg bg-slate-50",
+        style: "OBJECT-FIT: contain; object-position: top center; border-radius: 8px;"
+      )
+
+    assert html =~ ~s(class="rounded-lg bg-slate-50")
+
+    assert html =~
+             ~s(style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: top center; border-radius: 8px;")
+
+    string_key_attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Diagram",
+        fill: true,
+        rest: %{
+          "style" => "object-fit: scale-down;; background: url(data:image/png;base64,abc);",
+          class: "card-img"
+        }
+      )
+
+    assert string_key_attrs.class == "card-img"
+    refute Map.has_key?(string_key_attrs, "style")
+
+    assert string_key_attrs.style ==
+             "position: absolute; inset: 0; width: 100%; height: 100%; object-fit: scale-down; background: url(data:image/png;base64,abc);"
+
+    for empty_style <- [nil, "", "   ;  "] do
+      attrs =
+        Component.image_attrs(
+          src: image_url,
+          alt: "Hero",
+          fill: true,
+          rest: %{style: empty_style}
+        )
+
+      assert attrs.style ==
+               "position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;"
     end
+
+    assert_raise ArgumentError, "style must be a string, got: 123", fn ->
+      Component.image_attrs(src: image_url, alt: "Hero", fill: true, rest: %{style: 123})
+    end
+  end
+
+  test "non-fill mode preserves caller class and style without injecting fill defaults", %{
+    image_url: image_url
+  } do
+    attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Fixed",
+        width: 200,
+        height: 100,
+        rest: %{class: "avatar", style: "border-radius: 9999px;"}
+      )
+
+    assert attrs.width == 200
+    assert attrs.height == 100
+    assert attrs.class == "avatar"
+    assert attrs.style == "border-radius: 9999px;"
   end
 
   test "requires width and height when fill=false", %{image_url: image_url} do
