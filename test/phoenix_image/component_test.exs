@@ -21,6 +21,24 @@ defmodule PhoenixImage.ComponentTest do
       |> send_resp(200, binary)
     end
 
+    get "/medium.png" do
+      {:ok, image} = Image.new(500, 250, color: :green)
+      {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, binary)
+    end
+
+    get "/large.png" do
+      {:ok, image} = Image.new(1600, 800, color: :blue)
+      {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, binary)
+    end
+
     get "/query-image.png" do
       if conn.query_string == "album=summer&v=2" do
         {:ok, image} = Image.new(200, 100, color: :blue)
@@ -43,7 +61,13 @@ defmodule PhoenixImage.ComponentTest do
     server = start_supervised!({Bandit, plug: MockImageServer, ip: {127, 0, 0, 1}, port: 0})
 
     {:ok, {{127, 0, 0, 1}, port}} = ThousandIsland.listener_info(server)
-    %{port: port, image_url: "http://localhost:#{port}/image.png"}
+
+    %{
+      port: port,
+      image_url: "http://localhost:#{port}/image.png",
+      medium_image_url: "http://localhost:#{port}/medium.png",
+      large_image_url: "http://localhost:#{port}/large.png"
+    }
   end
 
   setup do
@@ -74,6 +98,8 @@ defmodule PhoenixImage.ComponentTest do
         alt: "Red box",
         width: 200,
         height: 100,
+        intrinsic_width: 200,
+        intrinsic_height: 100,
         sizes: "100vw"
       )
 
@@ -161,14 +187,16 @@ defmodule PhoenixImage.ComponentTest do
 
   test "round-trips fallback and all srcset candidate URLs against matching route settings", %{
     port: port,
-    image_url: image_url
+    large_image_url: large_image_url
   } do
     attrs =
       Component.image_attrs(
-        src: image_url,
-        alt: "Red box",
+        src: large_image_url,
+        alt: "Blue box",
         width: 120,
         height: 60,
+        intrinsic_width: 1600,
+        intrinsic_height: 800,
         quality: 75,
         format: "webp",
         sizes: "100vw"
@@ -207,6 +235,8 @@ defmodule PhoenixImage.ComponentTest do
         alt: "Query image",
         width: 100,
         height: 50,
+        intrinsic_width: 200,
+        intrinsic_height: 100,
         sizes: "100vw"
       )
 
@@ -410,12 +440,216 @@ defmodule PhoenixImage.ComponentTest do
     end
   end
 
-  defp parse_srcset_urls(srcset) do
+  test "omits srcset and sizes when intrinsic dimensions are unknown while preserving fallback src",
+       %{port: port, image_url: image_url} do
+    fixed =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Red box",
+        width: 120,
+        height: 60,
+        sizes: "100vw"
+      )
+
+    refute Map.has_key?(fixed, :srcset)
+    refute Map.has_key?(fixed, :sizes)
+    assert run_optimize_request(fixed.src, port).status == 200
+
+    fill =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Red box",
+        fill: true,
+        sizes: "100vw"
+      )
+
+    refute Map.has_key?(fill, :srcset)
+    refute Map.has_key?(fill, :sizes)
+    fill_conn = run_optimize_request(fill.src, port)
+    assert fill_conn.status == 200
+    assert {:ok, image} = Image.from_binary(fill_conn.resp_body)
+    assert {Image.width(image), Image.height(image)} == {200, 100}
+  end
+
+  test "validates intrinsic_width and intrinsic_height", %{image_url: image_url} do
+    assert_raise ArgumentError,
+                 "intrinsic_width is required when intrinsic_height is provided",
+                 fn ->
+                   Component.image_attrs(
+                     src: image_url,
+                     alt: "x",
+                     width: 100,
+                     height: 50,
+                     intrinsic_height: 100
+                   )
+                 end
+
+    for invalid <- [
+          [intrinsic_width: 0],
+          [intrinsic_width: -1],
+          [intrinsic_width: 8193],
+          [intrinsic_width: "200"],
+          [intrinsic_width: 200, intrinsic_height: 0],
+          [intrinsic_width: 200, intrinsic_height: 8193],
+          [intrinsic_width: 200, intrinsic_height: "100"],
+          [intrinsic_width: 8193, unoptimized: true]
+        ] do
+      assert_raise ArgumentError, fn ->
+        Component.image_attrs([src: image_url, alt: "x", width: 100, height: 50] ++ invalid)
+      end
+    end
+  end
+
+  test "small fixture srcset descriptors match decoded plug widths with no-upscale and upscale",
+       %{
+         port: port,
+         image_url: image_url
+       } do
+    no_upscale =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Small box",
+        fill: true,
+        intrinsic_width: 200,
+        intrinsic_height: 100,
+        sizes: "100vw"
+      )
+
+    entries = parse_srcset_entries(no_upscale.srcset)
+    assert Enum.map(entries, &elem(&1, 1)) == [200]
+    assert_srcset_matches_plug(entries, port)
+
+    upscaled =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Small box upscaled",
+        fill: true,
+        intrinsic_width: 200,
+        intrinsic_height: 100,
+        upscale: true,
+        sizes: "100vw"
+      )
+
+    upscaled_entries = parse_srcset_entries(upscaled.srcset)
+    assert Enum.map(upscaled_entries, &elem(&1, 1)) == [320, 400]
+    assert_srcset_matches_plug(upscaled_entries, port)
+  end
+
+  test "medium and large fixtures align srcset descriptors with decoded plug widths", %{
+    port: port,
+    medium_image_url: medium_image_url,
+    large_image_url: large_image_url
+  } do
+    medium =
+      Component.image_attrs(
+        src: medium_image_url,
+        alt: "Medium box",
+        fill: true,
+        intrinsic_width: 500,
+        intrinsic_height: 250,
+        sizes: "100vw"
+      )
+
+    medium_entries = parse_srcset_entries(medium.srcset)
+    assert Enum.map(medium_entries, &elem(&1, 1)) == [320, 500]
+    assert_srcset_matches_plug(medium_entries, port)
+
+    large =
+      Component.image_attrs(
+        src: large_image_url,
+        alt: "Large box",
+        fill: true,
+        intrinsic_width: 1600,
+        intrinsic_height: 800,
+        sizes: "100vw"
+      )
+
+    large_entries = parse_srcset_entries(large.srcset)
+    assert Enum.map(large_entries, &elem(&1, 1)) == [320, 640, 1024]
+    assert_srcset_matches_plug(large_entries, port)
+  end
+
+  test "fixed-size srcset clamps to intrinsic width and deduplicates descriptors", %{
+    port: port,
+    image_url: image_url
+  } do
+    attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Small box in larger slot",
+        width: 240,
+        height: 120,
+        intrinsic_width: 200,
+        intrinsic_height: 100
+      )
+
+    entries = parse_srcset_entries(attrs.srcset)
+    assert Enum.map(entries, &elem(&1, 1)) == [16, 32, 64, 128, 200]
+    assert_srcset_matches_plug(entries, port)
+  end
+
+  test "caps srcset widths when intrinsic height constrains output limit", %{
+    image_url: image_url
+  } do
+    Application.put_env(:phx_image, :image_component,
+      optimize_path: "/images/optimize",
+      device_sizes: [640, 1024, 2048, 3840],
+      image_sizes: [16, 32, 64, 128],
+      allowed_hosts: ["localhost"]
+    )
+
+    attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Tall image",
+        fill: true,
+        intrinsic_width: 2000,
+        intrinsic_height: 8000,
+        upscale: true,
+        sizes: "100vw"
+      )
+
+    assert attrs.srcset |> parse_srcset_entries() |> Enum.map(&elem(&1, 1)) == [640, 1024, 2048]
+  end
+
+  test "accepts intrinsic_width without intrinsic_height", %{port: port, image_url: image_url} do
+    attrs =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Width only",
+        fill: true,
+        intrinsic_width: 200,
+        sizes: "100vw"
+      )
+
+    entries = parse_srcset_entries(attrs.srcset)
+    assert Enum.map(entries, &elem(&1, 1)) == [200]
+    assert_srcset_matches_plug(entries, port)
+  end
+
+  defp parse_srcset_entries(srcset) do
     srcset
     |> String.split(", ")
     |> Enum.map(fn entry ->
-      entry |> String.split(" ") |> hd()
+      [url, descriptor] = String.split(entry, " ")
+      width = descriptor |> String.trim_trailing("w") |> String.to_integer()
+      {url, width}
     end)
+  end
+
+  defp parse_srcset_urls(srcset) do
+    srcset
+    |> parse_srcset_entries()
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp assert_srcset_matches_plug(entries, port) do
+    for {url, descriptor_width} <- entries do
+      conn = run_optimize_request(url, port)
+      assert conn.status == 200
+      assert {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == descriptor_width
+    end
   end
 
   defp run_optimize_request(url, port) when is_integer(port) do

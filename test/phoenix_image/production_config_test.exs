@@ -77,6 +77,8 @@ defmodule PhoenixImage.ProductionConfigTest do
         alt: "",
         width: 1024,
         height: 512,
+        intrinsic_width: 2304,
+        intrinsic_height: 1152,
         sizes: "100vw"
       )
 
