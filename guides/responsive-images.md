@@ -7,13 +7,37 @@ Mount `PhoenixImage.Plug` and import the component as shown in the [quick start]
 ## Fixed-size image
 
 ```heex
-<.image src="/images/avatar.jpg" alt="Maya Chen" width={96} height={96} />
+<.image
+  src="/images/avatar.jpg"
+  alt="Maya Chen"
+  width={96}
+  height={96}
+  intrinsic_width={192}
+  intrinsic_height={192}
+/>
 ```
 
 Without `sizes` or `fill`, the default candidates here are 16, 32, 48, 64
 and 96 pixels wide. The component includes the requested width and filters
 out larger `image_sizes`. Use a source with the intended aspect ratio:
 the optimizer preserves proportions, even for a square box.
+
+## Intrinsic dimensions and fallback behavior
+
+Because the component performs no network I/O during rendering, it only emits
+`srcset` when you supply `intrinsic_width` (and optionally `intrinsic_height`):
+
+- **Known dimensions**: Each candidate width is clamped to the maximum width
+  the optimizer can actually return, respecting `upscale` (`1×` when `false`,
+  `2×` when `true`), the `8192` pixel output limit, and aspect-ratio height
+  capping when `intrinsic_height` is provided. Duplicate widths produced by
+  clamping are removed so every descriptor matches the decoded output width.
+- **Unknown dimensions**: When `intrinsic_width` is omitted, both `srcset` and
+  `sizes` are omitted and the browser loads the optimized fallback `src`
+  directly. This avoids advertising widths that the optimizer would clamp down.
+
+`intrinsic_height` requires `intrinsic_width`. Both must be integers in
+`1..8192`.
 
 ## Flexible layout
 
@@ -23,6 +47,8 @@ the optimizer preserves proportions, even for a square box.
   alt="A trail along the ridge"
   width={1200}
   height={800}
+  intrinsic_width={2400}
+  intrinsic_height={1600}
   sizes="(max-width: 600px) 100vw, 600px"
   style="width: 100%; max-width: 600px; height: auto;"
 />
@@ -34,8 +60,8 @@ A nonempty `sizes` switches the candidates to `device_sizes`, so a high-density
 display can request a 1200-pixel image for a 600-pixel slot.
 
 The fallback `src` includes both dimensions. Each `srcset` candidate asks
-only for a width. Choose widths your source can supply: by default, an
-oversized request returns the original dimensions.
+only for a width. With `intrinsic_width` set, any candidate larger than the
+source (or `2×` the source when `upscale={true}`) is clamped and deduplicated.
 
 ## Prioritize a hero image
 
@@ -45,6 +71,8 @@ oversized request returns the original dimensions.
     src="/images/ridge.jpg"
     alt="Snow falling over the ridge"
     fill={true}
+    intrinsic_width={2400}
+    intrinsic_height={800}
     sizes="100vw"
     preload={true}
     style="width: 100%; height: 100%; object-fit: cover;"

@@ -237,7 +237,18 @@ defmodule PhoenixImage.SigningTest do
     )
 
     path = "/prefix" <> @path
-    assigns = [src: @source, alt: "Fixture", width: 80, height: 40, quality: 70, path: path]
+
+    assigns = [
+      src: @source,
+      alt: "Fixture",
+      width: 80,
+      height: 40,
+      intrinsic_width: 200,
+      intrinsic_height: 100,
+      quality: 70,
+      path: path
+    ]
+
     html = render_component(&Component.image/1, assigns)
     [_, fallback] = Regex.run(~r/src="([^"]+)"/, html)
     [_, srcset] = Regex.run(~r/srcset="([^"]+)"/, html)

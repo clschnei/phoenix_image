@@ -22,6 +22,8 @@ if Code.ensure_loaded?(Phoenix.Component) do
     when `unoptimized: true`):
 
     - `width` and `height` must be integers in `1..8192` when `fill: false`.
+    - `intrinsic_width` and `intrinsic_height` must be integers in `1..8192` when
+      provided; `intrinsic_height` requires `intrinsic_width`.
     - `quality` must be an integer in `1..100` (or `nil`, defaulting to `80` in the Plug).
     - `format` must be one of `"webp"`, `"avif"`, `"jpg"`, or `"png"` (default `"webp"`).
     - `upscale` must be a boolean (default `false`).
@@ -52,13 +54,22 @@ if Code.ensure_loaded?(Phoenix.Component) do
     or `fill`, candidates come from `image_sizes` up to the requested width,
     including that width. Otherwise the component uses `device_sizes`.
 
+    Pass `intrinsic_width` (and optionally `intrinsic_height`) so `srcset`
+    descriptors never exceed the width the optimizer can return. When
+    `intrinsic_width` is omitted, `srcset` (and `sizes`) are omitted to avoid
+    advertising unavailable widths without network I/O during rendering, while
+    preserving the optimized fallback `src`.
+
     ```heex
-    <.image src="/images/logo.png" alt="Acme" width={240} height={120} />
+    <.image src="/images/logo.png" alt="Acme" width={240} height={120}
+      intrinsic_width={480} intrinsic_height={240} />
 
     <.image src="/images/lake.jpg" alt="Lake" width={900} height={600}
+      intrinsic_width={1800} intrinsic_height={1200}
       sizes="(max-width: 900px) 100vw, 900px" />
 
     <.image src="/images/hero.jpg" alt="Summit" fill={true} sizes="100vw"
+      intrinsic_width={2400} intrinsic_height={800}
       preload={true} style="width: 100%; height: auto;" />
     ```
     """
@@ -77,6 +88,17 @@ if Code.ensure_loaded?(Phoenix.Component) do
     attr(:height, :integer,
       default: nil,
       doc: "HTML height and fallback request height in pixels (1–8192)."
+    )
+
+    attr(:intrinsic_width, :integer,
+      default: nil,
+      doc: "Source image width in pixels (1–8192). Required to emit srcset."
+    )
+
+    attr(:intrinsic_height, :integer,
+      default: nil,
+      doc:
+        "Source image height in pixels (1–8192). Caps srcset widths when height would exceed output limits."
     )
 
     attr(:fill, :boolean,
@@ -144,11 +166,29 @@ if Code.ensure_loaded?(Phoenix.Component) do
     Missing `:src` or `:alt` raises `KeyError` with otherwise valid inputs.
     Invalid sizing or a disallowed source raises `ArgumentError`.
 
-        iex> attrs = PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "Logo", width: 80, height: 40)
+    ## Intrinsic Dimensions and `srcset`
+
+    No network I/O is performed during rendering, so `srcset` descriptors are
+    only emitted when `:intrinsic_width` is provided:
+
+    - Without `:intrinsic_width`, both `:srcset` and `:sizes` are omitted and
+      the optimized fallback `:src` is preserved.
+    - With `:intrinsic_width` (and optional `:intrinsic_height`), candidate
+      widths are capped to the maximum output width allowed by `:upscale`
+      (`1.0×` when `false`, `2.0×` when `true`), `8192` pixels, and any
+      aspect-ratio height constraint derived from `:intrinsic_height`.
+    - Duplicate widths produced by clamping are eliminated and descriptors are
+      sorted ascending.
+
+        iex> attrs = PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "Logo", width: 80, height: 40, intrinsic_width: 160, intrinsic_height: 80)
         iex> URI.decode_query(URI.parse(attrs.src).query)["w"]
         "80"
         iex> String.contains?(attrs.srcset, " 80w")
         true
+
+        iex> attrs = PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "Logo", width: 80, height: 40)
+        iex> Map.has_key?(attrs, :srcset)
+        false
 
         iex> attrs = PhoenixImage.Component.image_attrs(%{src: "/hero.jpg", alt: "", fill: true, preload: true})
         iex> {attrs.loading, attrs.fetchpriority}
@@ -177,6 +217,8 @@ if Code.ensure_loaded?(Phoenix.Component) do
       fill = Map.get(assigns, :fill, false)
       width = Map.get(assigns, :width)
       height = Map.get(assigns, :height)
+      intrinsic_width = Map.get(assigns, :intrinsic_width)
+      intrinsic_height = Map.get(assigns, :intrinsic_height)
 
       cond do
         fill and (width || height) ->
@@ -185,12 +227,17 @@ if Code.ensure_loaded?(Phoenix.Component) do
         not fill and (not is_integer(width) or not is_integer(height)) ->
           raise ArgumentError, "width and height are required when fill is false"
 
+        is_nil(intrinsic_width) and not is_nil(intrinsic_height) ->
+          raise ArgumentError, "intrinsic_width is required when intrinsic_height is provided"
+
         true ->
           if not fill do
             unwrap!(Params.validate_dimension(width, "width"))
             unwrap!(Params.validate_dimension(height, "height"))
           end
 
+          unwrap!(Params.validate_dimension(intrinsic_width, "intrinsic_width"))
+          unwrap!(Params.validate_dimension(intrinsic_height, "intrinsic_height"))
           unwrap!(Params.validate_quality(Map.get(assigns, :quality)))
           unwrap!(Params.validate_format(Map.get(assigns, :format, Params.default_format_name())))
           unwrap!(Params.validate_upscale(Map.get(assigns, :upscale, false)))
@@ -273,40 +320,69 @@ if Code.ensure_loaded?(Phoenix.Component) do
     defp maybe_put_srcset(attrs, _assigns, _fill, nil), do: attrs
 
     defp maybe_put_srcset(attrs, assigns, fill, url_builder) do
-      src = Map.fetch!(assigns, :src)
+      case Map.get(assigns, :intrinsic_width) do
+        nil ->
+          Map.delete(attrs, :sizes)
 
-      srcset =
-        assigns
-        |> srcset_widths(fill)
-        |> Enum.map_join(", ", fn width ->
-          "#{optimize_url(src, width, nil, assigns, url_builder)} #{width}w"
-        end)
+        _intrinsic_width ->
+          src = Map.fetch!(assigns, :src)
 
-      Map.put(attrs, :srcset, srcset)
+          srcset =
+            assigns
+            |> srcset_widths(fill)
+            |> Enum.map_join(", ", fn width ->
+              "#{optimize_url(src, width, nil, assigns, url_builder)} #{width}w"
+            end)
+
+          Map.put(attrs, :srcset, srcset)
+      end
     end
 
     defp srcset_widths(assigns, fill) do
       config = component_config()
       width = Map.get(assigns, :width)
       sizes = Map.get(assigns, :sizes)
+      max_width = max_output_width(assigns)
 
-      cond do
-        fill or (is_binary(sizes) and sizes != "") ->
-          (config[:device_sizes] || @default_device_sizes)
-          |> Enum.uniq()
-          |> Enum.sort()
+      candidates =
+        cond do
+          fill or (is_binary(sizes) and sizes != "") ->
+            config[:device_sizes] || @default_device_sizes
 
-        is_integer(width) ->
-          candidates = config[:image_sizes] || @default_image_sizes
+          is_integer(width) ->
+            image_sizes = config[:image_sizes] || @default_image_sizes
+            Enum.filter([width | image_sizes], &(&1 <= width))
 
-          [width | candidates]
-          |> Enum.filter(&(&1 <= width))
-          |> Enum.uniq()
-          |> Enum.sort()
+          true ->
+            config[:device_sizes] || @default_device_sizes
+        end
 
-        true ->
-          config[:device_sizes] || @default_device_sizes
-      end
+      candidates
+      |> Enum.map(&min(&1, max_width))
+      |> Enum.uniq()
+      |> Enum.sort()
+    end
+
+    defp max_output_width(assigns) do
+      intrinsic_width = Map.fetch!(assigns, :intrinsic_width)
+      intrinsic_height = Map.get(assigns, :intrinsic_height)
+      upscale = Map.get(assigns, :upscale, false)
+      output_limit = Params.max_dimension()
+
+      factor = if upscale, do: Params.max_upscale_factor(), else: 1.0
+      upscaled_max_width = trunc(Float.floor(intrinsic_width * factor))
+
+      limits =
+        case intrinsic_height do
+          nil ->
+            [upscaled_max_width, output_limit]
+
+          ih ->
+            height_capped_width = trunc(Float.floor(output_limit * intrinsic_width / ih))
+            [upscaled_max_width, output_limit, height_capped_width]
+        end
+
+      limits |> Enum.min() |> max(1)
     end
 
     defp optimize_url(src, width, height, assigns, url_builder) do
