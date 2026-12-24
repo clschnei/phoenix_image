@@ -77,7 +77,7 @@ defmodule PhoenixImage.Coalescer do
       {:error, _reason} = error ->
         error
 
-      result ->
+      {:result, result} ->
         result
     end
   end
@@ -107,12 +107,19 @@ defmodule PhoenixImage.Coalescer do
 
   @impl true
   def init(opts) do
-    state = %__MODULE__{
-      max_waiters: Keyword.get(opts, :max_waiters, @default_max_waiters),
-      wait_timeout: Keyword.get(opts, :wait_timeout, @default_wait_timeout)
-    }
+    max_waiters = Keyword.get(opts, :max_waiters, @default_max_waiters)
+    wait_timeout = Keyword.get(opts, :wait_timeout, @default_wait_timeout)
 
-    {:ok, state}
+    cond do
+      not (is_integer(max_waiters) and max_waiters >= 0) ->
+        {:stop, "PhoenixImage.Coalescer :max_waiters must be a non-negative integer"}
+
+      not (is_integer(wait_timeout) and wait_timeout >= 1) ->
+        {:stop, "PhoenixImage.Coalescer :wait_timeout must be a positive integer"}
+
+      true ->
+        {:ok, %__MODULE__{max_waiters: max_waiters, wait_timeout: wait_timeout}}
+    end
   end
 
   @impl true
@@ -229,7 +236,7 @@ defmodule PhoenixImage.Coalescer do
       Enum.reduce(flight.waiters, monitors, fn waiter, acc ->
         Process.cancel_timer(waiter.timer)
         Process.demonitor(waiter.ref, [:flush])
-        GenServer.reply(waiter.from, result)
+        GenServer.reply(waiter.from, {:result, result})
         Map.delete(acc, waiter.ref)
       end)
 
