@@ -22,6 +22,8 @@ if Code.ensure_loaded?(Phoenix.Component) do
     when `unoptimized: true`):
 
     - `width` and `height` must be integers in `1..8192` when `fill: false`.
+    - When `fill: true`, `width` and `height` must not be provided (directly or
+      through global attributes).
     - `intrinsic_width` and `intrinsic_height` must be integers in `1..8192` when
       provided; `intrinsic_height` requires `intrinsic_width`.
     - `quality` must be an integer in `1..100` (or `nil`, defaulting to `80` in the Plug).
@@ -46,6 +48,13 @@ if Code.ensure_loaded?(Phoenix.Component) do
     @default_device_sizes [640, 750, 828, 1080, 1200, 1920, 2048, 3840]
     @default_image_sizes [16, 32, 48, 64, 96, 128, 256, 384]
     @default_optimize_path "/images/optimize"
+    @fill_style_defaults [
+      {"position", "absolute"},
+      {"inset", "0"},
+      {"width", "100%"},
+      {"height", "100%"},
+      {"object-fit", "cover"}
+    ]
 
     @doc """
     Renders an `<img>` with an optimized `src` and width-based `srcset`.
@@ -68,10 +77,35 @@ if Code.ensure_loaded?(Phoenix.Component) do
       intrinsic_width={1800} intrinsic_height={1200}
       sizes="(max-width: 900px) 100vw, 900px" />
 
-    <.image src="/images/hero.jpg" alt="Summit" fill={true} sizes="100vw"
-      intrinsic_width={2400} intrinsic_height={800}
-      preload={true} style="width: 100%; height: auto;" />
+    <div style="position: relative; aspect-ratio: 3 / 1;">
+      <.image src="/images/hero.jpg" alt="Summit" fill={true} sizes="100vw"
+        intrinsic_width={2400} intrinsic_height={800}
+        preload={true} class="rounded-lg" style="object-fit: contain;" />
+    </div>
     ```
+
+    ## Container Fill Contract
+
+    When `fill={true}`:
+
+    - **Component owns** positioning and default sizing/fit via inline styles:
+      `position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;`.
+      This keeps the image filling the reserved box both before and after load
+      without requiring a library stylesheet.
+    - **Caller owns** the parent container, which must establish a positioning
+      context (`position: relative`, `absolute`, `fixed`, or `sticky`) and
+      reserve a non-zero box (for example via `aspect-ratio`, explicit
+      `width`/`height`, or grid/flex sizing). Add `overflow: hidden` on the
+      parent when clipping to rounded corners.
+    - **Classes and style overrides**: user `class` attributes are preserved
+      untouched, and user `style` declarations are merged after the defaults
+      (matching property names are replaced case-insensitively, e.g.
+      `style="object-fit: contain; object-position: top;"`). Because inline
+      `style` has higher specificity than class selectors, override fill
+      defaults via `style` rather than utility classes.
+    - **Conflicting dimensions**: combining `fill={true}` with `width` or
+      `height` (directly or via `:rest` global attributes) raises
+      `ArgumentError`.
     """
     attr(:src, :string, required: true, doc: "Root-relative path or allowed HTTP(S) URL.")
 
@@ -103,7 +137,8 @@ if Code.ensure_loaded?(Phoenix.Component) do
 
     attr(:fill, :boolean,
       default: false,
-      doc: "Omit dimensions and size the image with your CSS."
+      doc:
+        "Fill a positioned parent container with default inline styles (absolute, inset: 0, 100% size, object-fit: cover). Cannot be combined with width or height."
     )
 
     attr(:sizes, :string, default: nil, doc: "Describe the image's layout width to the browser.")
@@ -200,7 +235,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
         {"eager", "high"}
 
         iex> PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "", fill: true, unoptimized: true)
-        %{src: "/logo.png", alt: "", loading: "lazy"}
+        %{src: "/logo.png", alt: "", loading: "lazy", style: "position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;"}
 
         iex> PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "", width: 80)
         ** (ArgumentError) width and height are required when fill is false
@@ -224,9 +259,11 @@ if Code.ensure_loaded?(Phoenix.Component) do
       height = Map.get(assigns, :height)
       intrinsic_width = Map.get(assigns, :intrinsic_width)
       intrinsic_height = Map.get(assigns, :intrinsic_height)
+      rest = Map.get(assigns, :rest, %{})
+      has_dimensions = not is_nil(width) or not is_nil(height) or has_rest_dimensions?(rest)
 
       cond do
-        fill and (width || height) ->
+        fill and has_dimensions ->
           raise ArgumentError, "fill=true cannot be used with width/height"
 
         not fill and (not is_integer(width) or not is_integer(height)) ->
@@ -319,7 +356,120 @@ if Code.ensure_loaded?(Phoenix.Component) do
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
         |> Enum.into(%{})
 
-      Map.merge(attrs, Map.get(assigns, :rest, %{}))
+      rest = Map.get(assigns, :rest, %{})
+
+      {attrs, rest} =
+        if fill do
+          {user_style, rest} = pop_user_style(rest)
+          rest = Map.drop(rest, [:width, :height, "width", "height"])
+          {Map.put(attrs, :style, merge_fill_style(user_style)), rest}
+        else
+          {attrs, rest}
+        end
+
+      Map.merge(attrs, rest)
+    end
+
+    defp has_rest_dimensions?(rest) when is_map(rest) do
+      Enum.any?([:width, :height, "width", "height"], fn key ->
+        not is_nil(Map.get(rest, key))
+      end)
+    end
+
+    defp has_rest_dimensions?(_rest), do: false
+
+    defp pop_user_style(rest) do
+      style =
+        case Map.get(rest, :style) do
+          nil -> Map.get(rest, "style")
+          value -> value
+        end
+
+      {style, Map.drop(rest, [:style, "style"])}
+    end
+
+    defp merge_fill_style(nil), do: format_style_declarations(@fill_style_defaults)
+
+    defp merge_fill_style(user_style) when is_binary(user_style) do
+      @fill_style_defaults
+      |> Kernel.++(parse_style_declarations(user_style))
+      |> dedupe_style_declarations()
+      |> format_style_declarations()
+    end
+
+    defp merge_fill_style(other) do
+      raise ArgumentError, "style must be a string, got: #{inspect(other)}"
+    end
+
+    defp parse_style_declarations(style) do
+      style
+      |> split_style_declarations([], [], 0, nil)
+      |> Enum.flat_map(fn declaration ->
+        case String.split(declaration, ":", parts: 2) do
+          [prop, value] ->
+            prop = prop |> String.trim() |> normalize_style_property()
+            value = String.trim(value)
+            if prop != "" and value != "", do: [{prop, value}], else: []
+
+          _ ->
+            []
+        end
+      end)
+    end
+
+    defp normalize_style_property("--" <> _ = prop), do: prop
+    defp normalize_style_property(prop), do: String.downcase(prop)
+
+    defp split_style_declarations("", current, acc, _depth, _quote) do
+      Enum.reverse([current |> Enum.reverse() |> IO.iodata_to_binary() | acc])
+    end
+
+    defp split_style_declarations(<<";", rest::binary>>, current, acc, 0, nil) do
+      segment = current |> Enum.reverse() |> IO.iodata_to_binary()
+      split_style_declarations(rest, [], [segment | acc], 0, nil)
+    end
+
+    defp split_style_declarations(<<q, rest::binary>>, current, acc, depth, nil)
+         when q in [?', ?"] do
+      split_style_declarations(rest, [q | current], acc, depth, q)
+    end
+
+    defp split_style_declarations(<<?\\, char::utf8, rest::binary>>, current, acc, depth, quote)
+         when quote in [?', ?"] do
+      split_style_declarations(rest, [<<char::utf8>>, ?\\ | current], acc, depth, quote)
+    end
+
+    defp split_style_declarations(<<q, rest::binary>>, current, acc, depth, q) do
+      split_style_declarations(rest, [q | current], acc, depth, nil)
+    end
+
+    defp split_style_declarations(<<"(", rest::binary>>, current, acc, depth, nil) do
+      split_style_declarations(rest, [?( | current], acc, depth + 1, nil)
+    end
+
+    defp split_style_declarations(<<")", rest::binary>>, current, acc, depth, nil)
+         when depth > 0 do
+      split_style_declarations(rest, [?) | current], acc, depth - 1, nil)
+    end
+
+    defp split_style_declarations(<<char::utf8, rest::binary>>, current, acc, depth, quote) do
+      split_style_declarations(rest, [<<char::utf8>> | current], acc, depth, quote)
+    end
+
+    defp dedupe_style_declarations(declarations) do
+      declarations
+      |> Enum.reduce([], fn {prop, val}, acc ->
+        if List.keymember?(acc, prop, 0) do
+          List.keyreplace(acc, prop, 0, {prop, val})
+        else
+          [{prop, val} | acc]
+        end
+      end)
+      |> Enum.reverse()
+    end
+
+    defp format_style_declarations(declarations) do
+      Enum.map_join(declarations, " ", fn {prop, val} -> "#{prop}: #{val};" end)
     end
 
     defp maybe_put_srcset(attrs, _assigns, _fill, nil), do: attrs
