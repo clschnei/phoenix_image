@@ -11,8 +11,11 @@ defmodule PhoenixImage.Cache do
       # Adapter module with key and adapter options
       cache: {MyApp.ImageCache, namespace: "app", version: "1", ttl: :timer.hours(24)}
 
-  No storage dependencies are required by `:phx_image`. Implement `get/2` and
-  `put/3` using ETS, Redis, object storage, or any backend you already operate.
+  No storage dependencies are required by `:phx_image`. For single-node
+  deployments that need restart-persistent caching without external services,
+  use the built-in `PhoenixImage.Cache.File` adapter. You can also implement
+  `get/2` and `put/3` using ETS, Redis, object storage, or any backend you
+  already operate.
 
   ## Contracts
 

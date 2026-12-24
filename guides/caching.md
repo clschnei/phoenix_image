@@ -262,3 +262,134 @@ concurrent identical optimizations per BEAM node using
   discarded once the flight finishes.
 - See [resource protection](resource-protection.md#request-coalescing) for
   wait limits, cancellation, timeout, and failure recovery semantics.
+
+## Filesystem cache adapter
+
+`PhoenixImage.Cache.File` is a built-in reference adapter implementing
+`PhoenixImage.Cache` for **single-node** deployments on a local POSIX
+filesystem. It requires no external services or extra dependencies and
+persists entries across application restarts.
+
+> **Single-node scope:** Do not share the cache directory across multiple
+> nodes or over network filesystems (such as NFS). Cross-node locking,
+> coherent capacity enforcement, and clock synchronization are outside the
+> scope of this adapter. Use a shared cache store or object storage for
+> multi-node deployments.
+
+### Configuration
+
+```elixir
+get "/images/optimize", PhoenixImage.Plug,
+  origin: "https://www.example.com",
+  cache: {
+    PhoenixImage.Cache.File,
+    dir: "/var/cache/phoenix_image",
+    namespace: "web",
+    version: "1",
+    ttl: :timer.hours(24),
+    max_entries: 10_000,
+    max_bytes: 512 * 1024 * 1024
+  }
+```
+
+Entries are written atomically (unique temp file under `<dir>/.tmp/` +
+sync + `File.rename/2`) to sharded digest-only paths:
+
+```text
+/var/cache/phoenix_image/<2-char hex>/<64-char sha256 hex>.pimg
+```
+
+Each file contains a single self-contained binary envelope with an explicit
+expiry timestamp (Unix milliseconds), metadata flags, MIME type, exact body
+length, and CRC32 checksum. Corrupt, truncated, partial, or expired files
+return `:miss` on `get/2` and are removed best-effort. Unavailable or
+unwritable storage returns `{:error, reason}` so requests fall back cleanly
+to the origin.
+
+### Directory permissions
+
+Create the cache root directory owned by the application user with
+restrictive permissions so other local users cannot read or tamper with
+cached images:
+
+```sh
+sudo install -d -o myapp -g myapp -m 0700 /var/cache/phoenix_image
+```
+
+Run the application with `umask 0077` if you want newly created shard
+subdirectories (`0700`) and cache files (`0600`) to remain private to the
+service user. Avoid pointing `:dir` at a world-writable directory such as
+`/tmp`.
+
+### Cleanup and capacity bounds
+
+When `:max_entries` or `:max_bytes` is configured, `put/3` runs a full
+synchronous `PhoenixImage.Cache.File.cleanup/1` pass after storing an entry.
+Because each pass scans every live entry across all shards (`lstat`, open,
+27-byte header read, close), inline enforcement costs O(N) syscalls on every
+cache-miss write; at large scales (such as `max_entries: 10_000`), consider
+omitting bounds from the write path and scheduling `cleanup/1` periodically
+instead. Concurrent writers running bounds checks at the same time may
+temporarily overshoot or over-evict relative to the configured limit.
+
+Eviction orders live entries by POSIX `mtime` (1-second integer resolution).
+Entries written within the same second tie on `mtime` and are evicted in
+SHA-256 entry path order rather than strictly oldest-first.
+
+An encoded entry larger than `:max_bytes` is skipped
+(`{:error, :entry_too_large}`) without evicting existing entries.
+
+Note that `cleanup/1` validates only the 27-byte binary header and total file
+size for performance; full CRC32 checksum and MIME UTF-8 validation run on
+`get/2`, so a bit-flipped body with a valid header and matching length is
+treated as live by `cleanup/1` and evicted when read by `get/2`.
+
+You can also invoke `cleanup/1` directly to reclaim expired entries,
+corrupt files, and orphaned temporary files (older than `:tmp_max_age`,
+default 5 minutes):
+
+```elixir
+{:ok, stats} =
+  PhoenixImage.Cache.File.cleanup(
+    dir: "/var/cache/phoenix_image",
+    max_entries: 10_000,
+    max_bytes: 512 * 1024 * 1024
+  )
+# => %{
+#   removed_expired: 12,
+#   removed_corrupt: 0,
+#   removed_evicted: 3,
+#   removed_tmp: 1,
+#   remaining_entries: 10_000,
+#   remaining_bytes: 418_204_112
+# }
+```
+
+To run cleanup periodically from a supervised `GenServer`:
+
+```elixir
+defmodule MyApp.ImageCacheCleanup do
+  use GenServer
+
+  @interval :timer.hours(1)
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @impl true
+  def init(opts) do
+    Process.send_after(self(), :cleanup, @interval)
+    {:ok, opts}
+  end
+
+  @impl true
+  def handle_info(:cleanup, opts) do
+    _ = PhoenixImage.Cache.File.cleanup(opts)
+    Process.send_after(self(), :cleanup, @interval)
+    {:noreply, opts}
+  end
+end
+```
+
+Add `{MyApp.ImageCacheCleanup, dir: "/var/cache/phoenix_image", max_entries: 10_000, max_bytes: 512 * 1024 * 1024}` to your application supervision tree.
+Because `cleanup/1` tolerates concurrent reads and writes on the same node,
+it does not need to pause incoming image requests.
