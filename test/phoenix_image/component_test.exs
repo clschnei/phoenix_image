@@ -762,6 +762,8 @@ defmodule PhoenixImage.ComponentTest do
 
     assert near_limit.sizes == "5000px"
     near_limit_widths = near_limit.srcset |> parse_srcset_entries() |> Enum.map(&elem(&1, 1))
+    assert 5000 in near_limit_widths
+    refute 10_000 in near_limit_widths
     assert List.last(near_limit_widths) == 8192
   end
 

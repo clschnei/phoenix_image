@@ -175,6 +175,10 @@ if Code.ensure_loaded?(Phoenix.Component) do
 
     - Without `:intrinsic_width`, both `:srcset` and `:sizes` are omitted and
       the optimized fallback `:src` is preserved.
+    - For fixed-size images (without `:sizes` or `:fill`), candidate widths
+      include `:image_sizes` up to `2×` `:width` along with both the `1×` and
+      `2×` widths, and `:sizes` defaults to `"\#{width}px"` so high-density
+      displays can pick the `2×` candidate. Otherwise `:device_sizes` is used.
     - With `:intrinsic_width` (and optional `:intrinsic_height`), candidate
       widths are capped to the maximum output width allowed by `:upscale`
       (`1.0×` when `false`, `2.0×` when `true`), the default `8192` pixel

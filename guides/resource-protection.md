@@ -60,9 +60,15 @@ and response time. Active processing has no deadline.
 The `device_sizes` override keeps `fill` and nonempty `sizes` candidates
 within the 2048-pixel output limit by dropping the default `3840w`
 candidate. The standard `image_sizes` already fit this limit, but fixed-size
-images also include their explicit `width` as a candidate. If you customize
-either width list, keep its entries within your output limit. Keep both
-explicit fallback dimensions within the limit as well.
+images (without `sizes` or `fill`) include `image_sizes` up to `2× width`
+along with both their explicit `width` and `2× width` as candidates (capped
+at `8192` and the source's intrinsic width limit). For example, with
+`max_output_dimension: 2048`, a fixed-size image with `width: 1200` emits a
+`2400w` candidate that triggers HTTP `413` (`:output_limit`), so keep
+fixed-size `width` within half your output limit (or pass an explicit
+`sizes` attribute). If you customize either width list, keep its entries
+within your output limit. Keep both explicit fallback dimensions within the
+limit as well.
 
 Each `srcset` request specifies only a width. Protected mode also checks the
 height derived from the source aspect ratio before resizing, so a portrait
