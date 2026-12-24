@@ -61,6 +61,33 @@ defmodule PhoenixImage.ComponentTest do
       end
     end
 
+    get "/avatar-large.png" do
+      {:ok, image} = Image.new(256, 256, color: :blue)
+      {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, binary)
+    end
+
+    get "/avatar-small.png" do
+      {:ok, image} = Image.new(96, 96, color: :green)
+      {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, binary)
+    end
+
+    get "/avatar-tiny.png" do
+      {:ok, image} = Image.new(64, 64, color: :red)
+      {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, binary)
+    end
+
     match _ do
       send_resp(conn, 404, "Not Found")
     end
@@ -76,7 +103,10 @@ defmodule PhoenixImage.ComponentTest do
       image_url: "http://localhost:#{port}/image.png",
       medium_image_url: "http://localhost:#{port}/medium.png",
       large_image_url: "http://localhost:#{port}/large.png",
-      tall_image_url: "http://localhost:#{port}/tall.png"
+      tall_image_url: "http://localhost:#{port}/tall.png",
+      avatar_large_url: "http://localhost:#{port}/avatar-large.png",
+      avatar_small_url: "http://localhost:#{port}/avatar-small.png",
+      avatar_tiny_url: "http://localhost:#{port}/avatar-tiny.png"
     }
   end
 
@@ -596,6 +626,143 @@ defmodule PhoenixImage.ComponentTest do
     entries = parse_srcset_entries(attrs.srcset)
     assert Enum.map(entries, &elem(&1, 1)) == [16, 32, 64, 128, 200]
     assert_srcset_matches_plug(entries, port)
+  end
+
+  test "96px fixed-size slot serves 1x and 2x candidates with stable dimensions and fallback src",
+       %{
+         port: port,
+         avatar_large_url: avatar_large_url,
+         avatar_small_url: avatar_small_url,
+         avatar_tiny_url: avatar_tiny_url
+       } do
+    Application.put_env(:phx_image, :image_component,
+      optimize_path: "/images/optimize",
+      device_sizes: [320, 640, 1024],
+      image_sizes: [16, 32, 48, 64, 96, 128, 256, 384],
+      allowed_hosts: ["localhost"]
+    )
+
+    # Large source (>= 192px): full 1x (96w) and 2x (192w) choices, stable 96x96 HTML dims
+    large =
+      Component.image_attrs(
+        src: avatar_large_url,
+        alt: "Large avatar",
+        width: 96,
+        height: 96,
+        intrinsic_width: 256,
+        intrinsic_height: 256
+      )
+
+    assert large.width == 96
+    assert large.height == 96
+    assert large.sizes == "96px"
+    assert URI.decode_query(URI.parse(large.src).query)["w"] == "96"
+    assert URI.decode_query(URI.parse(large.src).query)["h"] == "96"
+
+    fallback_conn = run_optimize_request(large.src, port)
+    assert fallback_conn.status == 200
+    assert {:ok, fallback_img} = Image.from_binary(fallback_conn.resp_body)
+    assert {Image.width(fallback_img), Image.height(fallback_img)} == {96, 96}
+
+    large_entries = parse_srcset_entries(large.srcset)
+    assert Enum.map(large_entries, &elem(&1, 1)) == [16, 32, 48, 64, 96, 128, 192]
+    assert_srcset_matches_plug(large_entries, port)
+
+    # Small source matching slot (96px): clamped and deduplicated at 96w (no upscale)
+    small =
+      Component.image_attrs(
+        src: avatar_small_url,
+        alt: "Small avatar",
+        width: 96,
+        height: 96,
+        intrinsic_width: 96,
+        intrinsic_height: 96
+      )
+
+    assert small.width == 96
+    assert small.height == 96
+    assert small.sizes == "96px"
+    assert URI.decode_query(URI.parse(small.src).query)["w"] == "96"
+
+    small_entries = parse_srcset_entries(small.srcset)
+    assert Enum.map(small_entries, &elem(&1, 1)) == [16, 32, 48, 64, 96]
+    assert_srcset_matches_plug(small_entries, port)
+
+    # Small source with upscale: true: allows 2x (192w)
+    small_upscaled =
+      Component.image_attrs(
+        src: avatar_small_url,
+        alt: "Small avatar upscaled",
+        width: 96,
+        height: 96,
+        intrinsic_width: 96,
+        intrinsic_height: 96,
+        upscale: true
+      )
+
+    small_upscaled_entries = parse_srcset_entries(small_upscaled.srcset)
+    assert Enum.map(small_upscaled_entries, &elem(&1, 1)) == [16, 32, 48, 64, 96, 128, 192]
+    assert_srcset_matches_plug(small_upscaled_entries, port)
+
+    # Tiny source (64px): clamped at 64w without upscale, 128w with upscale
+    tiny =
+      Component.image_attrs(
+        src: avatar_tiny_url,
+        alt: "Tiny avatar",
+        width: 96,
+        height: 96,
+        intrinsic_width: 64,
+        intrinsic_height: 64
+      )
+
+    tiny_entries = parse_srcset_entries(tiny.srcset)
+    assert Enum.map(tiny_entries, &elem(&1, 1)) == [16, 32, 48, 64]
+    assert_srcset_matches_plug(tiny_entries, port)
+
+    tiny_upscaled =
+      Component.image_attrs(
+        src: avatar_tiny_url,
+        alt: "Tiny avatar upscaled",
+        width: 96,
+        height: 96,
+        intrinsic_width: 64,
+        intrinsic_height: 64,
+        upscale: true
+      )
+
+    tiny_upscaled_entries = parse_srcset_entries(tiny_upscaled.srcset)
+    assert Enum.map(tiny_upscaled_entries, &elem(&1, 1)) == [16, 32, 48, 64, 96, 128]
+    assert_srcset_matches_plug(tiny_upscaled_entries, port)
+
+    # Explicit sizes overrides fixed-size behavior and switches to device_sizes
+    explicit_sizes =
+      Component.image_attrs(
+        src: avatar_large_url,
+        alt: "Explicit sizes avatar",
+        width: 96,
+        height: 96,
+        intrinsic_width: 256,
+        intrinsic_height: 256,
+        sizes: "(max-width: 600px) 100vw, 96px"
+      )
+
+    assert explicit_sizes.sizes == "(max-width: 600px) 100vw, 96px"
+    assert explicit_sizes.srcset |> parse_srcset_entries() |> Enum.map(&elem(&1, 1)) == [256]
+
+    # High-density 2x width is capped by Params.max_dimension/0
+    near_limit =
+      Component.image_attrs(
+        src: avatar_large_url,
+        alt: "Near limit",
+        width: 5000,
+        height: 5000,
+        intrinsic_width: 8192,
+        intrinsic_height: 8192
+      )
+
+    assert near_limit.sizes == "5000px"
+    near_limit_widths = near_limit.srcset |> parse_srcset_entries() |> Enum.map(&elem(&1, 1))
+    assert List.last(near_limit_widths) == 8192
   end
 
   test "caps srcset widths when intrinsic height constrains output limit", %{
