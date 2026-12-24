@@ -175,10 +175,15 @@ if Code.ensure_loaded?(Phoenix.Component) do
       the optimized fallback `:src` is preserved.
     - With `:intrinsic_width` (and optional `:intrinsic_height`), candidate
       widths are capped to the maximum output width allowed by `:upscale`
-      (`1.0×` when `false`, `2.0×` when `true`), `8192` pixels, and any
-      aspect-ratio height constraint derived from `:intrinsic_height`.
+      (`1.0×` when `false`, `2.0×` when `true`), the default `8192` pixel
+      ceiling (protected modes may configure a smaller `max_output_dimension`
+      and return HTTP `413` / `:output_limit`), and any aspect-ratio height
+      constraint derived from `:intrinsic_height`.
     - Duplicate widths produced by clamping are eliminated and descriptors are
       sorted ascending.
+    - Because `PhoenixImage.Plug` checks requested `w` verbatim against
+      `:allowed_widths`, a route that restricts widths must allowlist any
+      clamped descriptor widths emitted here or it will return HTTP `403`.
 
         iex> attrs = PhoenixImage.Component.image_attrs(src: "/logo.png", alt: "Logo", width: 80, height: 40, intrinsic_width: 160, intrinsic_height: 80)
         iex> URI.decode_query(URI.parse(attrs.src).query)["w"]
@@ -378,7 +383,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
             [upscaled_max_width, output_limit]
 
           ih ->
-            height_capped_width = trunc(Float.floor(output_limit * intrinsic_width / ih))
+            height_capped_width = div(output_limit * intrinsic_width, ih)
             [upscaled_max_width, output_limit, height_capped_width]
         end
 

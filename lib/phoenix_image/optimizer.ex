@@ -348,7 +348,8 @@ defmodule PhoenixImage.Optimizer do
     {effective_width, skipped?} = constrain_width(image, width, upscale, max_factor)
 
     # Resize while maintaining aspect ratio, specifying width
-    case Image.thumbnail(image, effective_width) do
+    # Using a large height ensures width is the constraining factor for portrait images
+    case Image.thumbnail(image, effective_width, height: 100_000_000) do
       {:ok, resized} -> {:ok, resized, %{upscale_skipped: skipped?}}
       error -> error
     end
