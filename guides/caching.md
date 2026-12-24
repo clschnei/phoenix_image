@@ -242,3 +242,23 @@ Use the opaque digest returned by `PhoenixImage.CacheKey.build/3` instead.
 
 Note that `canonical_source/1` is provided for inspection and canonicalization
 tests only; handle its return value with the same care as the original URL.
+
+## Request coalescing
+
+`PhoenixImage.Optimizer` (and therefore `PhoenixImage.Plug`) coalesces
+concurrent identical optimizations per BEAM node using
+`PhoenixImage.CacheKey.build/3` and `PhoenixImage.Coalescer`.
+
+- Coalescing runs **after** Plug authorization (signature verification, origin
+  checks, and variant allowlists). Unauthorized requests never join an
+  in-flight job.
+- Requests with equivalent canonical source URLs and normalized transform
+  options share a single upstream fetch and processing job. Distinct variants
+  (dimensions, quality, format, upscale settings, or source version parameters)
+  have distinct keys and run independently.
+- Coalescing applies in memory even when response caching is disabled (for
+  example, signed routes returning `Cache-Control: private, no-store`).
+  Results are shared only with callers waiting on the active flight and are
+  discarded once the flight finishes.
+- See [resource protection](resource-protection.md#request-coalescing) for
+  wait limits, cancellation, timeout, and failure recovery semantics.

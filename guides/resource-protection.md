@@ -146,6 +146,38 @@ bounds concurrent pipelines; individual images can still use substantial memory
 and libvips manages its own native threads. Native work already underway may take
 time to stop.
 
+## Request coalescing
+
+Before entering admission, `PhoenixImage.Optimizer.process/2` coalesces
+concurrent identical requests per BEAM node via `PhoenixImage.Coalescer`,
+keyed by `PhoenixImage.CacheKey`.
+
+- **Admission budget preservation:** Only the first caller (the leader)
+  acquires an admission permit and fetches the source. Concurrent callers for
+  the same authorized key wait on the coalescer without occupying additional
+  admission slots or issuing duplicate upstream fetches.
+- **Bounded waiting and timeouts:** Each in-flight key has a FIFO waiter queue
+  bounded by the active mode's queue settings (`max_queued_jobs` and
+  `queue_timeout` in `:static`; `fetch.max_queued` and `fetch.queue_timeout`
+  in `:protected` and `:adaptive`). A zero queue cap disables follower waiting
+  and returns `{:error, :busy}` immediately. A follower whose deadline expires
+  returns `{:error, :queue_timeout}`. Both map to HTTP 503 in the Plug.
+- **Independent cancellation:** If a waiting follower exits or times out, only
+  that follower is removed; the leader and other waiters continue unaffected.
+- **Failure recovery and retries:** If the leader dies before completing, its
+  admission worker is terminated as usual and the coalescer promotes the next
+  live waiter to start a fresh attempt (or reclaims the key if no waiters
+  remain). If the leader raises, throws, or exits explicitly, waiting
+  followers receive `{:error, :unavailable}`, the key is reclaimed, and the
+  exception is re-raised in the leader. Failed results are shared only with
+  callers waiting on that flight and are never cached, so subsequent requests
+  retry cleanly.
+- **Caching disabled:** Coalescing operates strictly on in-flight work in
+  memory, so it protects bursts even when response caching is disabled.
+- **Invalid inputs:** Requests whose source URL or options cannot produce a
+  valid `PhoenixImage.CacheKey` bypass coalescing and go straight to admission,
+  preserving existing error responses.
+
 ## Protected and adaptive configuration
 
 To enable protection with defaults, add `config :phx_image, mode: :protected`

@@ -130,7 +130,7 @@ defmodule PhoenixImage.Optimizer do
 
     case cache do
       nil ->
-        run_pipeline(source, transform_options)
+        coalesce(source, transform_options, fn -> run_pipeline(source, transform_options) end)
 
       {_adapter, key_opts, _adapter_opts} ->
         with :ok <- validate_dimensions(transform_options) do
@@ -147,18 +147,37 @@ defmodule PhoenixImage.Optimizer do
             hit
 
           :miss ->
-            case run_pipeline(source, transform_options) do
-              {:ok, binary, mime_type, metadata} = result ->
-                PhoenixImage.Cache.store(cache, key, binary, mime_type, metadata)
-                result
-
-              error ->
-                error
-            end
+            PhoenixImage.Coalescer.run(key, fn ->
+              fetch_or_process_and_store(source, transform_options, cache, key)
+            end)
         end
 
       {:error, _reason} ->
         run_pipeline(source, transform_options)
+    end
+  end
+
+  defp fetch_or_process_and_store(source, transform_options, cache, key) do
+    case PhoenixImage.Cache.fetch(cache, key) do
+      {:ok, _binary, _mime_type, _metadata} = hit ->
+        hit
+
+      :miss ->
+        case run_pipeline(source, transform_options) do
+          {:ok, binary, mime_type, metadata} = result ->
+            PhoenixImage.Cache.store(cache, key, binary, mime_type, metadata)
+            result
+
+          error ->
+            error
+        end
+    end
+  end
+
+  defp coalesce(source, options, fun) do
+    case PhoenixImage.CacheKey.build(source, options) do
+      {:ok, key} -> PhoenixImage.Coalescer.run(key, fun)
+      {:error, _reason} -> fun.()
     end
   end
 
