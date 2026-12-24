@@ -57,6 +57,49 @@ defmodule PhoenixImage.ProtectionTest do
     end
   end
 
+  test "rejects deferred input formats and malformed metadata in protected probe", %{limits: l} do
+    malformed_samples = [
+      # Truncated/malformed ISOBMFF AVIF & HEIC headers
+      <<0, 0, 0, 20, "ftyp", "avif", 0, 0, 0, 0, "mif1">>,
+      <<0, 0, 0, 20, "ftyp", "avis", 0, 0, 0, 0, "msf1">>,
+      <<0, 0, 0, 20, "ftyp", "heic", 0, 0, 0, 0, "mif1">>,
+      # Invalid zero-length / oversized box size in ISOBMFF
+      <<0, 0, 0, 0, "ftyp", "avif">>,
+      # GIF with truncated screen descriptor and TIFF with out-of-range IFD offset
+      <<"GIF87a", 40::little-16>>,
+      <<"II", 42::little-16, 0xFFFFFFFF::little-32>>,
+      <<"MM", 42::big-16, 0xFFFFFFFF::big-32>>,
+      # SVG and BMP headers
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"></svg>",
+      <<"BM", 0::little-32, 0::32, 54::little-32>>
+    ]
+
+    for data <- malformed_samples do
+      assert {:error, :unsupported_input} = Probe.read(data, l)
+    end
+
+    # Representative encoded payloads (single-page and multi-page) produced by local libvips
+    image = Image.new!(40, 20, color: :blue)
+    f1 = Image.new!(40, 20, color: :red)
+    f2 = Image.new!(40, 20, color: :blue)
+
+    {:ok, two_page} =
+      Image.join!([f1, f2], across: 1)
+      |> Vix.Vips.Image.mutate(fn mut ->
+        Vix.Vips.MutableImage.set(mut, "page-height", :gint, 20)
+      end)
+
+    for suffix <- [".avif", ".gif", ".tiff"], img <- [image, two_page] do
+      case Image.write(img, :memory, suffix: suffix) do
+        {:ok, body} ->
+          assert {:error, :unsupported_input} = Probe.read(body, l)
+
+        {:error, _reason} ->
+          :ok
+      end
+    end
+  end
+
   test "nested cgroup v2 quota, affinity, RSS and tightest memory constraint" do
     files = %{
       "/proc/self/cgroup" => "0::/parent/child\n",
