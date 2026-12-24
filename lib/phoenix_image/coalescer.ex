@@ -74,10 +74,12 @@ defmodule PhoenixImage.Coalescer do
       {:leader, token} ->
         execute_as_leader(server, key, token, fun)
 
-      {:error, _reason} = error ->
+      {:error, reason} = error ->
+        emit_telemetry(:follower, :rejected, reason, %{count: 1, wait_ms: now() - entered_at})
         error
 
       {:result, result} ->
+        emit_telemetry(:follower, :shared, nil, %{count: 1, wait_ms: now() - entered_at})
         result
     end
   end
@@ -89,15 +91,37 @@ defmodule PhoenixImage.Coalescer do
   end
 
   defp execute_as_leader(server, key, token, fun) do
-    result = fun.()
-    complete(server, key, token, result)
-    result
-  catch
-    kind, reason ->
-      stacktrace = __STACKTRACE__
-      complete(server, key, token, {:error, :unavailable})
-      :erlang.raise(kind, reason, stacktrace)
+    started_at = now()
+
+    try do
+      result = fun.()
+      duration_ms = now() - started_at
+      complete(server, key, token, result)
+      emit_telemetry(:leader, :completed, nil, %{count: 1, duration_ms: duration_ms})
+      result
+    catch
+      kind, reason ->
+        duration_ms = now() - started_at
+        stacktrace = __STACKTRACE__
+        complete(server, key, token, {:error, :unavailable})
+        emit_telemetry(:leader, :error, catch_reason(kind), %{count: 1, duration_ms: duration_ms})
+        :erlang.raise(kind, reason, stacktrace)
+    end
   end
+
+  defp emit_telemetry(role, outcome, reason, measurements) do
+    metadata =
+      case reason do
+        nil -> %{role: role, outcome: outcome}
+        reason -> %{role: role, outcome: outcome, reason: reason}
+      end
+
+    :telemetry.execute([:phoenix_image, :coalesce], measurements, metadata)
+  end
+
+  defp catch_reason(:exit), do: :exit
+  defp catch_reason(:throw), do: :throw
+  defp catch_reason(_kind), do: :exception
 
   defp complete(server, key, token, result) do
     GenServer.call(server, {:complete, key, token, result}, :infinity)

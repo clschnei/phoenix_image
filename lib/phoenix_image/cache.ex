@@ -127,28 +127,36 @@ defmodule PhoenixImage.Cache do
   def fetch(nil, _key), do: :miss
 
   def fetch({adapter, _key_opts, adapter_opts}, key) do
-    case adapter.get(key, adapter_opts) do
-      {:ok, %{binary: binary, mime_type: mime_type, metadata: metadata}}
-      when is_binary(binary) and is_binary(mime_type) and byte_size(mime_type) > 0 ->
-        if valid_metadata?(metadata) do
-          {:ok, binary, mime_type, metadata}
-        else
-          :miss
+    started_at = System.monotonic_time(:millisecond)
+
+    {result, outcome, reason} =
+      try do
+        case adapter.get(key, adapter_opts) do
+          {:ok, %{binary: binary, mime_type: mime_type, metadata: metadata}}
+          when is_binary(binary) and is_binary(mime_type) and byte_size(mime_type) > 0 ->
+            if valid_metadata?(metadata) do
+              {{:ok, binary, mime_type, metadata}, :hit, nil}
+            else
+              {:miss, :error, :malformed_entry}
+            end
+
+          :miss ->
+            {:miss, :miss, nil}
+
+          {:error, _reason} ->
+            {:miss, :error, :adapter_error}
+
+          _other ->
+            {:miss, :error, :malformed_entry}
         end
+      rescue
+        _error -> {:miss, :error, :exception}
+      catch
+        kind, _reason -> {:miss, :error, catch_reason(kind)}
+      end
 
-      :miss ->
-        :miss
-
-      {:error, _reason} ->
-        :miss
-
-      _other ->
-        :miss
-    end
-  rescue
-    _error -> :miss
-  catch
-    _kind, _reason -> :miss
+    emit_telemetry(:lookup, outcome, reason, started_at)
+    result
   end
 
   @doc false
@@ -162,18 +170,45 @@ defmodule PhoenixImage.Cache do
   def store(nil, _key, _binary, _mime_type, _metadata), do: :ok
 
   def store({adapter, _key_opts, adapter_opts}, key, binary, mime_type, metadata) do
+    started_at = System.monotonic_time(:millisecond)
     entry = %{binary: binary, mime_type: mime_type, metadata: metadata}
 
-    case adapter.put(key, entry, adapter_opts) do
-      :ok -> :ok
-      {:error, _reason} -> :ok
-      _other -> :ok
-    end
-  rescue
-    _error -> :ok
-  catch
-    _kind, _reason -> :ok
+    {outcome, reason} =
+      try do
+        case adapter.put(key, entry, adapter_opts) do
+          :ok -> {:ok, nil}
+          {:error, _reason} -> {:error, :adapter_error}
+          _other -> {:error, :unexpected_result}
+        end
+      rescue
+        _error -> {:error, :exception}
+      catch
+        kind, _reason -> {:error, catch_reason(kind)}
+      end
+
+    emit_telemetry(:store, outcome, reason, started_at)
+    :ok
   end
+
+  defp emit_telemetry(operation, outcome, reason, started_at) do
+    duration_ms = System.monotonic_time(:millisecond) - started_at
+
+    metadata =
+      case reason do
+        nil -> %{operation: operation, outcome: outcome}
+        reason -> %{operation: operation, outcome: outcome, reason: reason}
+      end
+
+    :telemetry.execute(
+      [:phoenix_image, :cache],
+      %{count: 1, duration_ms: duration_ms},
+      metadata
+    )
+  end
+
+  defp catch_reason(:exit), do: :exit
+  defp catch_reason(:throw), do: :throw
+  defp catch_reason(_kind), do: :exception
 
   defp valid_metadata?(%{upscale_skipped: skipped}) when is_boolean(skipped), do: true
   defp valid_metadata?(_), do: false
