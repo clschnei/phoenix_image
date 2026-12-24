@@ -43,6 +43,7 @@ defmodule PhoenixImage.Optimizer do
           | {:format, format()}
           | {:upscale, boolean()}
           | {:max_upscale_factor, number()}
+          | {:cache, PhoenixImage.Cache.config()}
 
   @typedoc "Whether a requested dimension was reduced to respect the enlargement limit."
   @type metadata :: %{upscale_skipped: boolean()}
@@ -87,6 +88,11 @@ defmodule PhoenixImage.Optimizer do
   - `:format` `:webp | :avif | :jpg | :png`, default `:webp`
   - `:upscale` boolean, default `false`
   - `:max_upscale_factor` number above `1`, default `2.0`; applies with `:upscale`
+  - `:cache` optional `PhoenixImage.Cache` adapter configuration (`nil`, `false`,
+    `module`, or `{module, opts}`); defaults to `nil` (disabled). When enabled,
+    dimensions are validated before lookup, cache hits bypass admission and
+    upstream fetching, only successful results are stored, and adapter errors
+    degrade safely. See [caching](guides/caching.md).
 
   Returns:
 
@@ -115,6 +121,44 @@ defmodule PhoenixImage.Optimizer do
   @spec process(String.t()) :: result()
   @spec process(String.t(), [option()]) :: result()
   def process(source, options \\ []) do
+    cache = PhoenixImage.Cache.normalize!(Keyword.get(options, :cache))
+    transform_options = Keyword.delete(options, :cache)
+
+    case cache do
+      nil ->
+        run_pipeline(source, transform_options)
+
+      {_adapter, key_opts, _adapter_opts} ->
+        with :ok <- validate_dimensions(transform_options) do
+          process_with_cache(source, transform_options, cache, key_opts)
+        end
+    end
+  end
+
+  defp process_with_cache(source, transform_options, cache, key_opts) do
+    case PhoenixImage.CacheKey.build(source, transform_options, key_opts) do
+      {:ok, key} ->
+        case PhoenixImage.Cache.fetch(cache, key) do
+          {:ok, _binary, _mime_type, _metadata} = hit ->
+            hit
+
+          :miss ->
+            case run_pipeline(source, transform_options) do
+              {:ok, binary, mime_type, metadata} = result ->
+                PhoenixImage.Cache.store(cache, key, binary, mime_type, metadata)
+                result
+
+              error ->
+                error
+            end
+        end
+
+      {:error, _reason} ->
+        run_pipeline(source, transform_options)
+    end
+  end
+
+  defp run_pipeline(source, options) do
     case Process.whereis(PhoenixImage.Protected) do
       nil ->
         PhoenixImage.Admission.run(fn ->

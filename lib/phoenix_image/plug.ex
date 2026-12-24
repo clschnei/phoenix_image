@@ -27,6 +27,10 @@ defmodule PhoenixImage.Plug do
     Omit to keep the route unsigned. Signature failures return `403`.
     Signed routes use `private, no-store` regardless of `:cache_control`.
     See [remote images](guides/remote-images.md).
+  - `:cache` - optional `PhoenixImage.Cache` adapter configuration (`nil`,
+    `false`, `module`, or `{module, opts}`). Defaults to `nil` (disabled).
+    Signature verification, origin checks, and variant validation always run
+    before cache lookup. See [caching](guides/caching.md).
 
   An origin includes the scheme, host and port, without a path other than `/`,
   query, fragment or userinfo. The Plug does not derive trust from the incoming
@@ -136,13 +140,16 @@ defmodule PhoenixImage.Plug do
     end
 
     signing = opts[:signing]
+    cache = opts[:cache]
+    _ = PhoenixImage.Cache.normalize!(cache)
 
     %{
       cache_control: opts[:cache_control] || @default_cache_control,
       origin: origin,
       allowed_origins: MapSet.new(allowed_origins, &origin_key/1),
       variants: variant_opts,
-      signing: if(is_nil(signing), do: nil, else: Signing.provider!(signing))
+      signing: if(is_nil(signing), do: nil, else: Signing.provider!(signing)),
+      cache: cache
     }
   end
 
@@ -166,9 +173,10 @@ defmodule PhoenixImage.Plug do
 
   def call(conn, %{cache_control: _} = opts), do: conn |> fetch_query_params() |> optimize(opts)
 
-  defp optimize(conn, %{cache_control: cache_control} = opts) do
+  defp optimize(conn, %{cache_control: cache_control, cache: cache} = opts) do
     with {:ok, source, process_opts} <- validate_params(conn.query_params, opts),
-         {:ok, binary, mime_type, meta} <- PhoenixImage.Optimizer.process(source, process_opts) do
+         {:ok, binary, mime_type, meta} <-
+           PhoenixImage.Optimizer.process(source, maybe_put(process_opts, :cache, cache)) do
       conn
       |> maybe_put_upscale_header(meta)
       |> put_resp_content_type(mime_type)
