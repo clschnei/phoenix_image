@@ -29,9 +29,12 @@ Because the component performs no network I/O during rendering, it only emits
 
 - **Known dimensions**: Each candidate width is clamped to the maximum width
   the optimizer can actually return, respecting `upscale` (`1×` when `false`,
-  `2×` when `true`), the `8192` pixel output limit, and aspect-ratio height
-  capping when `intrinsic_height` is provided. Duplicate widths produced by
-  clamping are removed so every descriptor matches the decoded output width.
+  `2×` when `true`), the default `8192` pixel output ceiling, and aspect-ratio
+  height capping when `intrinsic_height` is provided. Duplicate widths produced
+  by clamping are removed so every descriptor matches the decoded output width.
+  Note that `8192` is the default parameter ceiling; protected modes may
+  configure a smaller `max_output_dimension` and return HTTP `413`
+  (`:output_limit`) for widths above that limit.
 - **Unknown dimensions**: When `intrinsic_width` is omitted, both `srcset` and
   `sizes` are omitted and the browser loads the optimized fallback `src`
   directly. This avoids advertising widths that the optimizer would clamp down.
@@ -116,8 +119,12 @@ get "/images/optimize", PhoenixImage.Plug,
 
 For example, pair this route with `device_sizes: [640, 1200]` for the flexible
 layout above. The width list must cover both the fallback `src` width and the
-widths the component puts in `srcset`. The fallback also requests `h=800`;
-`srcset` candidates omit `h`, so the height allowlist does not apply to them.
+widths the component puts in `srcset`. Because `PhoenixImage.Plug` checks the
+requested `w` verbatim against `:allowed_widths`, any clamped width emitted
+when `intrinsic_width` (or `intrinsic_height`) caps a candidate (for example,
+`640` clamped to `500` or `200`) must also be allowlisted or the route will
+return `403`. The fallback also requests `h=800`; `srcset` candidates omit `h`,
+so the height allowlist does not apply to them.
 
 Omitting `q` (or leaving it blank) uses quality 80. Omitting `f` uses WebP;
 a blank `f` is invalid. Include these defaults in the route's allowlists

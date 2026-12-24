@@ -39,6 +39,15 @@ defmodule PhoenixImage.ComponentTest do
       |> send_resp(200, binary)
     end
 
+    get "/tall.png" do
+      {:ok, image} = Image.new(200, 8000, color: :yellow)
+      {:ok, binary} = Image.write(image, :memory, suffix: ".png")
+
+      conn
+      |> put_resp_content_type("image/png")
+      |> send_resp(200, binary)
+    end
+
     get "/query-image.png" do
       if conn.query_string == "album=summer&v=2" do
         {:ok, image} = Image.new(200, 100, color: :blue)
@@ -66,7 +75,8 @@ defmodule PhoenixImage.ComponentTest do
       port: port,
       image_url: "http://localhost:#{port}/image.png",
       medium_image_url: "http://localhost:#{port}/medium.png",
-      large_image_url: "http://localhost:#{port}/large.png"
+      large_image_url: "http://localhost:#{port}/large.png",
+      tall_image_url: "http://localhost:#{port}/tall.png"
     }
   end
 
@@ -589,7 +599,9 @@ defmodule PhoenixImage.ComponentTest do
   end
 
   test "caps srcset widths when intrinsic height constrains output limit", %{
-    image_url: image_url
+    port: port,
+    image_url: image_url,
+    tall_image_url: tall_image_url
   } do
     Application.put_env(:phx_image, :image_component,
       optimize_path: "/images/optimize",
@@ -609,7 +621,35 @@ defmodule PhoenixImage.ComponentTest do
         sizes: "100vw"
       )
 
-    assert attrs.srcset |> parse_srcset_entries() |> Enum.map(&elem(&1, 1)) == [640, 1024, 2048]
+    widths = attrs.srcset |> parse_srcset_entries() |> Enum.map(&elem(&1, 1))
+    assert widths == [640, 1024, 2048]
+
+    for w <- widths do
+      derived_height = div(8000 * w + 2000 - 1, 2000)
+      assert derived_height <= 8192
+    end
+
+    tall_attrs =
+      Component.image_attrs(
+        src: tall_image_url,
+        alt: "Very tall image",
+        fill: true,
+        intrinsic_width: 200,
+        intrinsic_height: 8000,
+        upscale: true,
+        sizes: "100vw"
+      )
+
+    tall_entries = parse_srcset_entries(tall_attrs.srcset)
+    assert Enum.map(tall_entries, &elem(&1, 1)) == [204]
+
+    for {url, descriptor_width} <- tall_entries do
+      conn = run_optimize_request(url, port)
+      assert conn.status == 200
+      assert {:ok, image} = Image.from_binary(conn.resp_body)
+      assert Image.width(image) == descriptor_width
+      assert Image.height(image) <= 8192
+    end
   end
 
   test "accepts intrinsic_width without intrinsic_height", %{port: port, image_url: image_url} do
