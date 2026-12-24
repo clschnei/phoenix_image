@@ -148,7 +148,7 @@ defmodule PhoenixImage.Optimizer do
 
           :miss ->
             PhoenixImage.Coalescer.run(key, fn ->
-              fetch_or_process_and_store(source, transform_options, cache, key)
+              process_and_store(source, transform_options, cache, key)
             end)
         end
 
@@ -157,20 +157,14 @@ defmodule PhoenixImage.Optimizer do
     end
   end
 
-  defp fetch_or_process_and_store(source, transform_options, cache, key) do
-    case PhoenixImage.Cache.fetch(cache, key) do
-      {:ok, _binary, _mime_type, _metadata} = hit ->
-        hit
+  defp process_and_store(source, transform_options, cache, key) do
+    case run_pipeline(source, transform_options) do
+      {:ok, binary, mime_type, metadata} = result ->
+        PhoenixImage.Cache.store(cache, key, binary, mime_type, metadata)
+        result
 
-      :miss ->
-        case run_pipeline(source, transform_options) do
-          {:ok, binary, mime_type, metadata} = result ->
-            PhoenixImage.Cache.store(cache, key, binary, mime_type, metadata)
-            result
-
-          error ->
-            error
-        end
+      error ->
+        error
     end
   end
 
