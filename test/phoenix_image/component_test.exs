@@ -252,6 +252,32 @@ defmodule PhoenixImage.ComponentTest do
     assert_raise ArgumentError, "style must be a string, got: 123", fn ->
       Component.image_attrs(src: image_url, alt: "Hero", fill: true, rest: %{style: 123})
     end
+
+    custom_props =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Hero",
+        fill: true,
+        rest: %{
+          style: "--Bg: #fff; --bg: #000; --Label: \"a\\\";b\"; OBJECT-FIT: contain;"
+        }
+      )
+
+    assert custom_props.style ==
+             "position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; --Bg: #fff; --bg: #000; --Label: \"a\\\";b\";"
+
+    mixed_keys =
+      Component.image_attrs(
+        src: image_url,
+        alt: "Hero",
+        fill: true,
+        rest: %{"style" => "object-fit: none;", style: nil}
+      )
+
+    refute Map.has_key?(mixed_keys, "style")
+
+    assert mixed_keys.style ==
+             "position: absolute; inset: 0; width: 100%; height: 100%; object-fit: none;"
   end
 
   test "non-fill mode preserves caller class and style without injecting fill defaults", %{

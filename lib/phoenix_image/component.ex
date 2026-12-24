@@ -379,16 +379,13 @@ if Code.ensure_loaded?(Phoenix.Component) do
     defp has_rest_dimensions?(_rest), do: false
 
     defp pop_user_style(rest) do
-      cond do
-        Map.has_key?(rest, :style) ->
-          {Map.get(rest, :style), Map.drop(rest, [:style, "style"])}
+      style =
+        case Map.get(rest, :style) do
+          nil -> Map.get(rest, "style")
+          value -> value
+        end
 
-        Map.has_key?(rest, "style") ->
-          {Map.get(rest, "style"), Map.delete(rest, "style")}
-
-        true ->
-          {nil, rest}
-      end
+      {style, Map.drop(rest, [:style, "style"])}
     end
 
     defp merge_fill_style(nil), do: format_style_declarations(@fill_style_defaults)
@@ -410,7 +407,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
       |> Enum.flat_map(fn declaration ->
         case String.split(declaration, ":", parts: 2) do
           [prop, value] ->
-            prop = prop |> String.trim() |> String.downcase()
+            prop = prop |> String.trim() |> normalize_style_property()
             value = String.trim(value)
             if prop != "" and value != "", do: [{prop, value}], else: []
 
@@ -419,6 +416,9 @@ if Code.ensure_loaded?(Phoenix.Component) do
         end
       end)
     end
+
+    defp normalize_style_property("--" <> _ = prop), do: prop
+    defp normalize_style_property(prop), do: String.downcase(prop)
 
     defp split_style_declarations("", current, acc, _depth, _quote) do
       Enum.reverse([current |> Enum.reverse() |> IO.iodata_to_binary() | acc])
@@ -432,6 +432,11 @@ if Code.ensure_loaded?(Phoenix.Component) do
     defp split_style_declarations(<<q, rest::binary>>, current, acc, depth, nil)
          when q in [?', ?"] do
       split_style_declarations(rest, [q | current], acc, depth, q)
+    end
+
+    defp split_style_declarations(<<?\\, char::utf8, rest::binary>>, current, acc, depth, quote)
+         when quote in [?', ?"] do
+      split_style_declarations(rest, [<<char::utf8>>, ?\\ | current], acc, depth, quote)
     end
 
     defp split_style_declarations(<<q, rest::binary>>, current, acc, depth, q) do
