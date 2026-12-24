@@ -83,6 +83,7 @@ defmodule PhoenixImage.ProtectionTest do
     f1 = Image.new!(40, 20, color: :red)
     f2 = Image.new!(40, 20, color: :blue)
 
+    # across: 1 stacks vertically into a 40x40 image with page-height: 20 (two 40x20 pages)
     {:ok, two_page} =
       Image.join!([f1, f2], across: 1)
       |> Vix.Vips.Image.mutate(fn mut ->
@@ -90,13 +91,8 @@ defmodule PhoenixImage.ProtectionTest do
       end)
 
     for suffix <- [".avif", ".gif", ".tiff"], img <- [image, two_page] do
-      case Image.write(img, :memory, suffix: suffix) do
-        {:ok, body} ->
-          assert {:error, :unsupported_input} = Probe.read(body, l)
-
-        {:error, _reason} ->
-          :ok
-      end
+      assert {:ok, body} = Image.write(img, :memory, suffix: suffix)
+      assert {:error, :unsupported_input} = Probe.read(body, l)
     end
   end
 
