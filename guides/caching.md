@@ -323,11 +323,26 @@ service user. Avoid pointing `:dir` at a world-writable directory such as
 
 ### Cleanup and capacity bounds
 
-When `:max_entries` or `:max_bytes` is configured, `put/3` runs a
-best-effort `PhoenixImage.Cache.File.cleanup/1` pass after storing an entry,
-evicting oldest entries first (by modification time). An encoded entry larger
-than `:max_bytes` is skipped (`{:error, :entry_too_large}`) without evicting
-existing entries.
+When `:max_entries` or `:max_bytes` is configured, `put/3` runs a full
+synchronous `PhoenixImage.Cache.File.cleanup/1` pass after storing an entry.
+Because each pass scans every live entry across all shards (`lstat`, open,
+27-byte header read, close), inline enforcement costs O(N) syscalls on every
+cache-miss write; at large scales (such as `max_entries: 10_000`), consider
+omitting bounds from the write path and scheduling `cleanup/1` periodically
+instead. Concurrent writers running bounds checks at the same time may
+temporarily overshoot or over-evict relative to the configured limit.
+
+Eviction orders live entries by POSIX `mtime` (1-second integer resolution).
+Entries written within the same second tie on `mtime` and are evicted in
+SHA-256 entry path order rather than strictly oldest-first.
+
+An encoded entry larger than `:max_bytes` is skipped
+(`{:error, :entry_too_large}`) without evicting existing entries.
+
+Note that `cleanup/1` validates only the 27-byte binary header and total file
+size for performance; full CRC32 checksum and MIME UTF-8 validation run on
+`get/2`, so a bit-flipped body with a valid header and matching length is
+treated as live by `cleanup/1` and evicted when read by `get/2`.
 
 You can also invoke `cleanup/1` directly to reclaim expired entries,
 corrupt files, and orphaned temporary files (older than `:tmp_max_age`,

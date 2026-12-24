@@ -57,10 +57,25 @@ defmodule PhoenixImage.Cache.File do
   - `:clock` — 0-arity function returning the current Unix timestamp in
     milliseconds (default: `fn -> System.system_time(:millisecond) end`).
 
-  When `:max_entries` or `:max_bytes` is configured, `put/3` runs a
-  best-effort `cleanup/1` pass to enforce the bounds, evicting oldest entries
-  first (by modification time). You can also schedule `cleanup/1` periodically
-  to reclaim expired entries and orphaned temporary files.
+  When `:max_entries` or `:max_bytes` is configured, `put/3` runs a full
+  synchronous `cleanup/1` pass after storing an entry. This scans every live
+  entry across all shard directories (`lstat` + open + 27-byte header read +
+  close), which is O(N) syscalls inline on each cache-miss write. At larger
+  cache sizes (such as `max_entries: 10_000`), consider leaving bounds off on
+  the write path and running `cleanup/1` periodically from a supervised process
+  instead. Under concurrent writes with bounds enabled, writers scanning at the
+  same time can temporarily overshoot or over-evict relative to the configured
+  limit.
+
+  Eviction orders live entries by POSIX `mtime` (1-second resolution) and breaks
+  ties within the same second by SHA-256 entry path order, so entries written
+  in the same second are not strictly evicted oldest-first.
+
+  During `cleanup/1`, each entry is checked only for a valid 27-byte binary
+  header and matching total file size; full CRC32 checksum and MIME UTF-8
+  validation happen on `get/2`. A file with a valid header and matching length
+  but a bit-flipped body is treated as live by `cleanup/1` and evicted when
+  read by `get/2`.
 
   ## Failure handling
 
@@ -71,6 +86,10 @@ defmodule PhoenixImage.Cache.File do
     `PhoenixImage.Optimizer` degrade safely.
   - An encoded entry larger than `:max_bytes` is not stored and `put/3` returns
     `{:error, :entry_too_large}` without evicting existing entries.
+  - On a single node, `get/2` or `cleanup/1` may unlink a path after observing
+    an expired, corrupt, or over-bound entry just after a concurrent writer
+    atomically replaces that path. This race is benign: it causes an extra
+    cache miss, never a corrupt read.
 
   See [caching](guides/caching.md#filesystem-cache-adapter) for permissions,
   directory setup, and cleanup scheduling examples.
@@ -133,7 +152,7 @@ defmodule PhoenixImage.Cache.File do
 
   Writes to a unique temporary file under `<dir>/.tmp/`, syncs it, and renames
   it into the sharded cache path. When `:max_entries` or `:max_bytes` is set,
-  runs a best-effort `cleanup/1` pass after storing.
+  runs a full synchronous O(N) `cleanup/1` pass after storing.
   """
   @impl true
   @spec put(PhoenixImage.Cache.key(), PhoenixImage.Cache.entry(), keyword()) ::
@@ -155,6 +174,10 @@ defmodule PhoenixImage.Cache.File do
   @doc """
   Removes orphaned temporary files, corrupt entries, expired entries, and
   enforces configured `:max_entries` / `:max_bytes` bounds.
+
+  Validates only the 27-byte binary header and total file size per entry; CRC32
+  and MIME UTF-8 validation run on `get/2`. Eviction orders entries by 1-second
+  POSIX `mtime`, breaking ties by SHA-256 entry path order.
 
   Accepts the same options as `get/2` and `put/3`. Safe to call while readers
   and writers are active on the same node.
@@ -390,7 +413,7 @@ defmodule PhoenixImage.Cache.File do
         Enum.reduce(names, 0, fn name, count ->
           path = Path.join(tmp_dir, name)
 
-          with {:ok, %FS.Stat{type: :regular, mtime: mtime_s}} <- FS.stat(path, time: :posix),
+          with {:ok, %FS.Stat{type: :regular, mtime: mtime_s}} <- FS.lstat(path, time: :posix),
                true <- now_ms - mtime_s * 1_000 >= max_age_ms,
                :ok <- FS.rm(path) do
             count + 1
@@ -438,11 +461,11 @@ defmodule PhoenixImage.Cache.File do
               {[{path, size, mtime} | acc_live], acc_exp, acc_cor}
 
             :expired ->
-              removed = if safe_rm(path) == :ok, do: 1, else: 0
+              removed = if safe_rm(path) == :removed, do: 1, else: 0
               {acc_live, acc_exp + removed, acc_cor}
 
             :corrupt ->
-              removed = if safe_rm(path) == :ok, do: 1, else: 0
+              removed = if safe_rm(path) == :removed, do: 1, else: 0
               {acc_live, acc_exp, acc_cor + removed}
 
             :gone ->
@@ -456,7 +479,7 @@ defmodule PhoenixImage.Cache.File do
   end
 
   defp inspect_entry(path, now) do
-    with {:ok, %FS.Stat{type: :regular, size: size, mtime: mtime}} <- FS.stat(path, time: :posix),
+    with {:ok, %FS.Stat{type: :regular, size: size, mtime: mtime}} <- FS.lstat(path, time: :posix),
          {:ok, header} <- read_header(path) do
       case header do
         <<
@@ -537,8 +560,8 @@ defmodule PhoenixImage.Cache.File do
 
   defp safe_rm(path) do
     case FS.rm(path) do
-      :ok -> :ok
-      {:error, :enoent} -> :ok
+      :ok -> :removed
+      {:error, :enoent} -> :gone
       {:error, reason} -> {:error, reason}
     end
   end
@@ -555,22 +578,26 @@ defmodule PhoenixImage.Cache.File do
   end
 
   defp parse_config(opts) do
-    with {:ok, dir} <- validate_dir(opts[:dir]),
-         {:ok, ttl} <- validate_ttl(Keyword.get(opts, :ttl, :infinity)),
-         {:ok, max_entries} <- validate_optional_pos_int(opts[:max_entries], :max_entries),
-         {:ok, max_bytes} <- validate_optional_pos_int(opts[:max_bytes], :max_bytes),
-         {:ok, tmp_max_age} <-
-           validate_tmp_max_age(Keyword.get(opts, :tmp_max_age, @default_tmp_max_age)),
-         {:ok, clock} <- validate_clock(Keyword.get(opts, :clock, &default_clock/0)) do
-      {:ok,
-       %{
-         dir: dir,
-         ttl: ttl,
-         max_entries: max_entries,
-         max_bytes: max_bytes,
-         tmp_max_age: tmp_max_age,
-         clock: clock
-       }}
+    if Keyword.keyword?(opts) do
+      with {:ok, dir} <- validate_dir(opts[:dir]),
+           {:ok, ttl} <- validate_ttl(Keyword.get(opts, :ttl, :infinity)),
+           {:ok, max_entries} <- validate_optional_pos_int(opts[:max_entries], :max_entries),
+           {:ok, max_bytes} <- validate_optional_pos_int(opts[:max_bytes], :max_bytes),
+           {:ok, tmp_max_age} <-
+             validate_tmp_max_age(Keyword.get(opts, :tmp_max_age, @default_tmp_max_age)),
+           {:ok, clock} <- validate_clock(Keyword.get(opts, :clock, &default_clock/0)) do
+        {:ok,
+         %{
+           dir: dir,
+           ttl: ttl,
+           max_entries: max_entries,
+           max_bytes: max_bytes,
+           tmp_max_age: tmp_max_age,
+           clock: clock
+         }}
+      end
+    else
+      {:error, :invalid_args}
     end
   end
 

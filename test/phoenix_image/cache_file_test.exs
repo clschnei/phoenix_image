@@ -387,6 +387,24 @@ defmodule PhoenixImage.Cache.FileTest do
                FileCache.put("k", entry, dir: dir, max_bytes: -5)
 
       assert {:error, :invalid_entry} = FileCache.put("k", %{binary: "x"}, dir: dir)
+      assert {:error, :invalid_args} = FileCache.get("k", [:not_a_kw])
+      assert {:error, :invalid_args} = FileCache.put("k", entry, [:not_a_kw])
+      assert {:error, :invalid_args} = FileCache.cleanup([:not_a_kw])
+    end
+
+    test "cleanup rejects symlinks in shard directories as corrupt without deleting their targets",
+         %{dir: dir} do
+      target = Path.join(dir, "outside.txt")
+      File.write!(target, "keep-me")
+
+      link_path = FileCache.entry_path(dir, "symlinked")
+      File.mkdir_p!(Path.dirname(link_path))
+      File.ln_s!(target, link_path)
+
+      assert {:ok, stats} = FileCache.cleanup(dir: dir)
+      assert stats.removed_corrupt == 1
+      refute File.exists?(link_path)
+      assert File.read!(target) == "keep-me"
     end
 
     test "returns {:error, :enotdir} when dir path points to a regular file", %{dir: dir} do
