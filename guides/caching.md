@@ -1,12 +1,100 @@
 # Caching
 
 `PhoenixImage.CacheKey` defines the cache identity and key format used to
-uniquely identify optimized image variants. It keeps storage names opaque so
-raw source URLs and secret query parameters are never exposed.
+uniquely identify optimized image variants, and `PhoenixImage.Cache` defines
+the optional adapter behaviour integrated into `PhoenixImage.Plug` and
+`PhoenixImage.Optimizer`. Caching is disabled by default and requires no
+external storage dependencies.
 
-> Note: `PhoenixImage.Plug` and `PhoenixImage.Optimizer` do not yet store
-> entries in an internal cache automatically. Use `PhoenixImage.CacheKey` to
-> establish stable identities before wiring cache adapters or CDN keys.
+## Enabling the cache
+
+Pass `:cache` to `PhoenixImage.Plug` or `PhoenixImage.Optimizer.process/2`:
+
+```elixir
+# Disabled (default)
+get "/images/optimize", PhoenixImage.Plug, origin: "https://www.example.com"
+
+# Enabled with a custom adapter module
+get "/images/optimize", PhoenixImage.Plug,
+  origin: "https://www.example.com",
+  cache: {MyApp.ImageCache, namespace: "web", version: "1", ttl: :timer.hours(24)}
+```
+
+Direct calls accept the same option:
+
+```elixir
+PhoenixImage.Optimizer.process(
+  "https://cdn.example.com/photo.jpg",
+  width: 800,
+  format: :webp,
+  cache: {MyApp.ImageCache, ttl: :timer.hours(1)}
+)
+```
+
+Options accepted in `{module, opts}`:
+
+- `:namespace` — passed to `PhoenixImage.CacheKey.build/3` to isolate entries
+  across applications, tenants, or environments.
+- `:version` — passed to `PhoenixImage.CacheKey.build/3` to invalidate entries
+  when transform or encoder behaviour changes.
+- `:ttl` — positive integer (milliseconds) or `:infinity`, forwarded to the
+  adapter in `opts` alongside any other adapter options (used by `put/3`).
+- Any other keyword options are forwarded unchanged to both `get/2` and `put/3`
+  (only `:namespace` and `:version` are stripped before invoking the adapter).
+
+Passing `cache: MyApp.ImageCache` is equivalent to `{MyApp.ImageCache, []}`.
+Passing `cache: nil` or `cache: false` disables caching.
+
+## Adapter behaviour
+
+Implement `PhoenixImage.Cache` using whatever backing store your application
+already runs (ETS, Redis, object storage, etc.):
+
+```elixir
+defmodule MyApp.ImageCache do
+  @behaviour PhoenixImage.Cache
+
+  @impl true
+  def get(key, opts) do
+    case MyStore.fetch(key, opts) do
+      {:ok, entry} -> {:ok, entry}
+      :not_found -> :miss
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  def put(key, entry, opts) do
+    ttl = Keyword.get(opts, :ttl, :infinity)
+    MyStore.store(key, entry, ttl: ttl)
+  end
+end
+```
+
+### Contracts
+
+- **Lookup (`get/2`)** returns `{:ok, entry}` on a hit, `:miss` when absent or
+  expired, or `{:error, reason}` when the store cannot be read.
+- **Store (`put/3`)** is called **only** for successful optimization results
+  with `%{binary: binary(), mime_type: String.t(), metadata: %{upscale_skipped: boolean()}}`.
+  Errors (404, invalid image, limits, timeouts, queue rejections) are never cached.
+- **Metadata preservation:** Hits return the stored `:binary`, `:mime_type`,
+  and `:metadata`, so `PhoenixImage.Plug` preserves `Content-Type` and
+  `x-phoenix-image-upscale: skipped` identically to an uncached response.
+- **Safe failure handling:** `{:error, reason}`, malformed entries, and raised
+  exceptions, throws, or exits degrade safely. A failed lookup behaves as
+  `:miss` (fetching and optimizing from the origin). A failed store is ignored
+  so the valid response is still returned.
+- **Key-build fallback:** When `PhoenixImage.CacheKey.build/3` returns
+  `{:error, _reason}` (for example, a direct
+  `PhoenixImage.Optimizer.process/2` call with an out-of-range `:quality`,
+  unknown `:format`, or a source URL containing userinfo), caching is bypassed
+  and the pipeline runs directly without calling the adapter.
+- **Policy changes:** `PhoenixImage.Plug` applies its current authorization,
+  variant allowlists, signing verification, and `:cache_control` header on
+  every request—including cache hits. Tightening an allowlist, removing an
+  origin, enabling signing, or bumping `:version` / `:namespace` takes effect
+  immediately without serving stale policy-violating responses.
 
 ## Cache key format
 
