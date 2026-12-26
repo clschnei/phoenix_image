@@ -2,8 +2,46 @@
 
 ## Unreleased
 
-- CI creates GitHub Releases from the matching changelog section after Hex
-  publication.
+## [0.6.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.6.0) — 2026-12-26
+
+### Upgrading from 0.5
+
+- **Component `srcset` requires `intrinsic_width`.** `PhoenixImage.Component`
+  no longer emits `srcset` or `sizes` when `intrinsic_width` is omitted; it
+  renders the optimized fallback `src` directly so advertised descriptors match
+  actual output widths. Pass `intrinsic_width` (and optionally
+  `intrinsic_height`) to emit responsive candidates.
+- **Check `:allowed_widths` for fixed-size images.** Fixed-size images with
+  sufficient `intrinsic_width` now include a `2×` candidate in `srcset`. If you
+  restrict `:allowed_widths`, include the `2×` widths you want allowed.
+
+### Added
+
+- **Explicit `:fit` and `:crop` strategies** (`fit="fit"` default, `fit="crop"`
+  for center-cropped resizing) across `PhoenixImage.CacheKey`,
+  `PhoenixImage.Signing`, `PhoenixImage.Plug`, `PhoenixImage.Optimizer`, and
+  `PhoenixImage.Component`, with optional `:allowed_fits` allowlisting.
+- **Container fill contract** for `fill={true}` images in
+  `PhoenixImage.Component`, preserving CSS custom property casing and merging
+  user styles cleanly.
+- **Optional server-side caching** via the `PhoenixImage.Cache` behaviour,
+  versioned `PhoenixImage.CacheKey` identity, and the bounded single-node
+  `PhoenixImage.Cache.File` adapter.
+- **Request coalescing** via `PhoenixImage.Coalescer` so concurrent identical
+  optimizations share work per node without duplicate cache lookups.
+- **Cache and coalescing telemetry** events documented in
+  [guides/telemetry.md](guides/telemetry.md).
+- **Shared parameter validation**, aligning `PhoenixImage.Component` with the
+  `PhoenixImage.Plug` contract.
+- **Image correctness regression fixtures and tests** covering EXIF orientation,
+  alpha preservation, extreme aspect ratios, and malformed/truncated inputs.
+- **Protected-mode input format documentation and rejection tests** for AVIF,
+  GIF, and TIFF in [guides/resource-protection.md](guides/resource-protection.md).
+
+### Release automation
+
+- CI creates GitHub Releases from the matching `CHANGELOG.md` section after
+  Hex publication.
 
 ## [0.5.0](https://github.com/clschnei/phoenix_image/releases/tag/v0.5.0) — 2026-12-22
 
