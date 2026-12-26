@@ -648,6 +648,54 @@ defmodule PhoenixImage.PlugTest do
 
       {:ok, img} = Image.from_binary(bin)
       assert {Image.width(img), Image.height(img)} == {300, 100}
+
+      # One-sided clamping: only width exceeds source (400 > 300, 80 <= 100)
+      width_clamped =
+        local_conn(%{"src" => source, "w" => "400", "h" => "80", "fit" => "crop", "f" => "png"})
+        |> optimize(origin: base_url)
+
+      assert width_clamped.status == 200
+      assert get_resp_header(width_clamped, "x-phoenix-image-upscale") == ["skipped"]
+      {:ok, img} = Image.from_binary(width_clamped.resp_body)
+      assert {Image.width(img), Image.height(img)} == {300, 80}
+
+      # One-sided clamping: only height exceeds source (200 <= 300, 150 > 100)
+      height_clamped =
+        local_conn(%{"src" => source, "w" => "200", "h" => "150", "fit" => "crop", "f" => "png"})
+        |> optimize(origin: base_url)
+
+      assert height_clamped.status == 200
+      assert get_resp_header(height_clamped, "x-phoenix-image-upscale") == ["skipped"]
+      {:ok, img} = Image.from_binary(height_clamped.resp_body)
+      assert {Image.width(img), Image.height(img)} == {200, 100}
+
+      # Custom max_upscale_factor via Optimizer (1.5x of 300x100 -> 450x150)
+      assert {:ok, bin, "image/png", %{upscale_skipped: true}} =
+               PhoenixImage.Optimizer.process(source,
+                 width: 600,
+                 height: 200,
+                 fit: :crop,
+                 upscale: true,
+                 max_upscale_factor: 1.5,
+                 format: :png
+               )
+
+      {:ok, img} = Image.from_binary(bin)
+      assert {Image.width(img), Image.height(img)} == {450, 150}
+
+      # Custom max_upscale_factor with one-sided clamping (300*1.5=450, 100*1.5=150)
+      assert {:ok, bin, "image/png", %{upscale_skipped: true}} =
+               PhoenixImage.Optimizer.process(source,
+                 width: 400,
+                 height: 200,
+                 fit: :crop,
+                 upscale: true,
+                 max_upscale_factor: 1.5,
+                 format: :png
+               )
+
+      {:ok, img} = Image.from_binary(bin)
+      assert {Image.width(img), Image.height(img)} == {400, 150}
     end
 
     test "rejects invalid fit values in Optimizer and Plug", %{base_url: base_url} do
@@ -699,6 +747,37 @@ defmodule PhoenixImage.PlugTest do
       assert local_conn(%{"src" => source, "w" => "100", "h" => "100", "fit" => "crop"})
              |> ImagePlug.call(only_crop)
              |> Map.fetch!(:status) == 200
+    end
+
+    test "rejects disallowed fit before serving a cached crop variant", %{base_url: base_url} do
+      cache = start_supervised!(PhoenixImage.Test.MemoryCache, id: :fit_auth_cache)
+      source = base_url <> "/landscape-bands.png"
+      params = %{"src" => source, "w" => "100", "h" => "100", "fit" => "crop", "f" => "png"}
+
+      allowed_opts =
+        ImagePlug.init(
+          origin: base_url,
+          allowed_fits: [:fit, :crop],
+          cache: {PhoenixImage.Test.MemoryCache, store: cache}
+        )
+
+      warmed = local_conn(params) |> ImagePlug.call(allowed_opts)
+      assert warmed.status == 200
+      assert PhoenixImage.Test.MemoryCache.stats(cache) == %{get_count: 1, put_count: 1}
+
+      restricted_opts =
+        ImagePlug.init(
+          origin: base_url,
+          allowed_fits: [:fit],
+          cache: {PhoenixImage.Test.MemoryCache, store: cache}
+        )
+
+      forbidden = local_conn(params) |> ImagePlug.call(restricted_opts)
+      assert forbidden.status == 403
+      assert forbidden.halted
+      assert forbidden.resp_body =~ "fit not allowed"
+      # Authorization runs before cache lookup, so get_count must not advance.
+      assert PhoenixImage.Test.MemoryCache.stats(cache) == %{get_count: 1, put_count: 1}
     end
   end
 

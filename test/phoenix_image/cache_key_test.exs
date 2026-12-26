@@ -76,7 +76,7 @@ defmodule PhoenixImage.CacheKeyTest do
                CacheKey.build!(source, width: 1200, upscale: true, max_upscale_factor: 3.0)
     end
 
-    test "fit: :fit matches omitted default and fit: :crop produces a distinct key" do
+    test "fit: :fit matches omitted default and fit: :crop produces a distinct key only with both dimensions" do
       source = "https://cdn.example.com/photo.jpg"
       {:ok, default_key} = CacheKey.build(source, width: 400, height: 400)
       {:ok, fit_key} = CacheKey.build(source, width: 400, height: 400, fit: :fit)
@@ -85,6 +85,15 @@ defmodule PhoenixImage.CacheKeyTest do
       assert default_key == fit_key
       refute default_key == crop_key
       assert crop_key =~ ~r/\Aphoenix_image:v1:[0-9a-f]{64}\z/
+
+      # Without both dimensions, Optimizer treats fit: :crop as a no-op, so keys match :fit.
+      assert CacheKey.build!(source, fit: :crop) == CacheKey.build!(source, fit: :fit)
+
+      assert CacheKey.build!(source, width: 400, fit: :crop) ==
+               CacheKey.build!(source, width: 400, fit: :fit)
+
+      assert CacheKey.build!(source, height: 400, fit: :crop) ==
+               CacheKey.build!(source, height: 400, fit: :fit)
     end
   end
 

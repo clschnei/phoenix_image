@@ -85,9 +85,10 @@ defmodule PhoenixImage.CacheKey do
   - `:height` - positive integer or `nil` (default `nil`)
   - `:quality` - integer in `1..100` (default `80`)
   - `:format` - `:webp | :avif | :jpg | :png` (default `:webp`)
-  - `:fit` - `:fit | :crop` (default `:fit`); `:fit` is omitted from the
-    preimage to preserve existing `v1` key hashes, while `:crop` appends
-    `{"fit", "crop"}`
+  - `:fit` - `:fit | :crop` (default `:fit`); omitted from the preimage when
+    `:fit` or when either `:width` or `:height` is `nil` (since `:crop` is a
+    no-op without both dimensions) to preserve existing `v1` key hashes;
+    otherwise appends `{"fit", "crop"}`
   - `:upscale` - boolean (default `false`)
   - `:max_upscale_factor` - number greater than `1.0` (default `2.0`);
     ignored for key derivation when `:upscale` is `false`
@@ -380,11 +381,13 @@ defmodule PhoenixImage.CacheKey do
       {"max_upscale_factor", transform.max_upscale_factor || ""}
     ]
 
-    # Omit "fit" when default (:fit) to preserve existing v1 cache key hashes.
+    # Omit "fit" when default (:fit) or when either dimension is nil (crop is a
+    # no-op without both dimensions) to preserve existing v1 cache key hashes.
     fields =
-      case transform.fit do
-        :crop -> fields ++ [{"fit", "crop"}]
-        :fit -> fields
+      if transform.fit == :crop and is_integer(transform.width) and is_integer(transform.height) do
+        fields ++ [{"fit", "crop"}]
+      else
+        fields
       end
 
     Enum.map(fields, fn {field, value} -> [frame(field), frame(value)] end)

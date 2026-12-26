@@ -118,8 +118,9 @@ five logical parts:
 4. **Canonical source URL**. The normalized absolute HTTP(S) source URL.
 5. **Effective transformation options**. Normalized `:width`, `:height`,
    `:quality`, `:format`, `:upscale`, effective `:max_upscale_factor`, and
-   non-default `:fit` (`"crop"` is appended only when `fit: :crop` to preserve
-   existing `v1` key hashes for the default `:fit`).
+   non-default `:fit` (`"crop"` is appended only when `fit: :crop` and both
+   `:width` and `:height` are provided, preserving existing `v1` key hashes for
+   the default `:fit` and no-op crop requests).
 
 Each field name and value is framed as `<byte_size>:<value>;`. Length-prefixing
 prevents delimiter ambiguity: values containing colons, semicolons, newlines,
@@ -164,7 +165,9 @@ Keys reflect the effective options that affect output bytes, matching
 - `:quality` — integer in `1..100` (default `80`).
 - `:format` — `:webp`, `:avif`, `:jpg`, or `:png` (default `:webp`).
 - `:fit` — `:fit` or `:crop` (default `:fit`). Omitted from the preimage when
-  `:fit` so existing `v1` hashes remain stable; `:crop` appends `{"fit", "crop"}`.
+  `:fit` or when either `:width` or `:height` is `nil` so existing `v1` hashes
+  remain stable and no-op crop requests share the same key; otherwise appends
+  `{"fit", "crop"}`.
 - `:upscale` — boolean (default `false`).
 - `:max_upscale_factor` — number greater than `1.0` (default `2.0`).
 
