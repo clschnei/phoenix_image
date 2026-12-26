@@ -27,7 +27,7 @@ You can also request AVIF, JPEG or PNG, or use the Plug without LiveView.
 Add this dependency to `deps/0` in `mix.exs`, then run `mix deps.get`:
 
 ```elixir
-{:phx_image, "~> 0.5.0"}
+{:phx_image, "~> 0.6.0"}
 ```
 
 The package requires Elixir 1.17 or later, Erlang/OTP 27 or later, and Plug
@@ -103,7 +103,9 @@ entirely by CSS, use `fill={true}` instead of both dimensions.
   see the [migration guide](guides/remote-images.md#migrate-plug-configuration).
 - **Caching:** Successful responses default to `public, max-age=31536000, immutable`.
   Use versioned URLs for changing assets. Browsers and CDNs cache the result;
-  PhoenixImage doesn't store transformed files.
+  you can also opt into server-side caching via `PhoenixImage.Cache` (including
+  the built-in `PhoenixImage.Cache.File` adapter). See the
+  [caching guide](guides/caching.md).
 
 ## Documentation
 
