@@ -48,6 +48,7 @@ defmodule PhoenixImage.CacheKeyTest do
                  height: nil,
                  quality: 80,
                  format: :webp,
+                 fit: :fit,
                  upscale: false,
                  max_upscale_factor: 2.0
                )
@@ -73,6 +74,17 @@ defmodule PhoenixImage.CacheKeyTest do
 
       refute CacheKey.build!(source, width: 1200, upscale: true, max_upscale_factor: 2.0) ==
                CacheKey.build!(source, width: 1200, upscale: true, max_upscale_factor: 3.0)
+    end
+
+    test "fit: :fit matches omitted default and fit: :crop produces a distinct key" do
+      source = "https://cdn.example.com/photo.jpg"
+      {:ok, default_key} = CacheKey.build(source, width: 400, height: 400)
+      {:ok, fit_key} = CacheKey.build(source, width: 400, height: 400, fit: :fit)
+      {:ok, crop_key} = CacheKey.build(source, width: 400, height: 400, fit: :crop)
+
+      assert default_key == fit_key
+      refute default_key == crop_key
+      assert crop_key =~ ~r/\Aphoenix_image:v1:[0-9a-f]{64}\z/
     end
   end
 
@@ -233,6 +245,8 @@ defmodule PhoenixImage.CacheKeyTest do
             [quality: 0],
             [quality: 101],
             [format: :gif],
+            [fit: :cover],
+            [fit: "crop"],
             [upscale: "true"],
             [max_upscale_factor: 1.0],
             [max_upscale_factor: Integer.pow(10, 400)],

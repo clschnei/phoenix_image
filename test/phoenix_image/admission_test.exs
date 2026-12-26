@@ -415,6 +415,7 @@ defmodule PhoenixImage.AdmissionTest do
     assert_receive {:upstream, "/hold/deadline", upstream}
     send(upstream, :respond)
     assert {:error, :output_limit} = Optimizer.process(url, width: 9)
+    assert {:error, :output_limit} = Optimizer.process(url, width: 9, height: 6, fit: :crop)
     assert {:error, :output_limit} = Optimizer.process(url, height: 8, upscale: true)
     assert {:ok, _, "image/png", _} = optimize(url)
     assert :sys.get_state(PhoenixImage.Protected).jobs == %{}

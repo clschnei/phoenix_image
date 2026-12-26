@@ -7,7 +7,7 @@ defmodule PhoenixImage.Signing do
   least 32 bytes. See [remote images](guides/remote-images.md) for configuration.
   """
 
-  @param_keys ~w(src w h q f upscale)
+  @param_keys ~w(src w h q f fit upscale)
   @signed_keys @param_keys ++ ["exp"]
   @query_keys ["sig" | @signed_keys]
   @max_query_bytes 1_000_000
@@ -25,8 +25,9 @@ defmodule PhoenixImage.Signing do
   path is emitted unchanged and must match the request path seen by the Plug.
 
   Pass the exact decoded source and transformations as a map (atom or string
-  keys) or keyword list. Values are strings; integers for `w`, `h`, `q` and
-  booleans for `upscale` are also accepted. Omit unused parameters. Pass the
+  keys) or keyword list. Values are strings; integers for `w`, `h`, `q`,
+  booleans for `upscale`, and atoms `:fit`/`:crop` for `fit` are also accepted.
+  Omit unused parameters. Pass the
   original source URL, including any nested query, without outer escaping.
   Raises `ArgumentError` if the complete encoded query, including the signature,
   exceeds 1,000,000 bytes.
@@ -120,6 +121,9 @@ defmodule PhoenixImage.Signing do
 
   defp put_signing_param!({"upscale", value}, params) when is_boolean(value),
     do: put_signing_param!({"upscale", Atom.to_string(value)}, params)
+
+  defp put_signing_param!({"fit", value}, params) when value in [:fit, :crop],
+    do: put_signing_param!({"fit", Atom.to_string(value)}, params)
 
   defp put_signing_param!({key, value}, params)
        when key in @param_keys and is_binary(value) and not is_map_key(params, key) do

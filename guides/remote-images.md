@@ -44,10 +44,10 @@ The checks happen at different times:
 
 | Symptom | What to check |
 | --- | --- |
-| `ArgumentError` while rendering | The component enforces the same parameter rules as the Plug (`width`/`height` in `1..8192`, `quality` in `1..100`, `format` in `webp`/`avif`/`jpg`/`png`, boolean `upscale`, valid `:device_sizes`/`:image_sizes` in `1..8192`, valid `src` syntax without userinfo or scheme-relative `//`). It also requires every absolute URL's host in `:allowed_hosts`, even for your app's own host. A per-image `allowed_hosts` replaces the configured list. |
+| `ArgumentError` while rendering | The component enforces the same parameter rules as the Plug (`width`/`height` in `1..8192`, `quality` in `1..100`, `format` in `webp`/`avif`/`jpg`/`png`, `fit` in `fit`/`crop`, boolean `upscale`, valid `:device_sizes`/`:image_sizes` in `1..8192`, valid `src` syntax without userinfo or scheme-relative `//`). It also requires every absolute URL's host in `:allowed_hosts`, even for your app's own host. A per-image `allowed_hosts` replaces the configured list. |
 | HTTP 400 | Use an absolute HTTP(S) URL with a valid host and port and no userinfo, or a root-relative path starting with a single `/`. Scheme-relative references such as `//cdn.example.com/photo.jpg` are rejected. |
 | HTTP 403 fetching the image | For root-relative paths, set `:origin`. For absolute URLs, match `:origin` or an entry in `:allowed_origins`. Component settings cannot grant fetch access. |
-| HTTP 403 for a disallowed variant | Route allowlists (`:allowed_widths`, `:allowed_heights`, `:allowed_qualities`, `:allowed_formats`) are enforced independently by the Plug and are not read by the component. Make sure they include the fallback dimensions, candidate widths, quality, and format emitted by your components. |
+| HTTP 403 for a disallowed variant | Route allowlists (`:allowed_widths`, `:allowed_heights`, `:allowed_qualities`, `:allowed_formats`, `:allowed_fits`) are enforced independently by the Plug and are not read by the component. Make sure they include the fallback dimensions, candidate widths, quality, format, and fit strategy emitted by your components. |
 | HTTP 404 | Check the source URL directly from the server. |
 | HTTP 502 from a redirecting source | Use the final image URL and configure its origin for the Plug. |
 
@@ -84,7 +84,8 @@ check do not apply to direct calls.
 
 `PhoenixImage.Component` and `PhoenixImage.Plug` share the same parameter rules
 for dimensions (`1..8192`), quality (`1..100`, default `80`), format (`webp`,
-`avif`, `jpg`, `png`, default `webp`), `upscale` (boolean, default `false`), and
+`avif`, `jpg`, `png`, default `webp`), `fit` (`fit`, `crop`, default `fit`),
+`upscale` (boolean, default `false`), and
 source URL syntax. However, authorization and route-specific restrictions remain
 separate:
 
@@ -92,7 +93,8 @@ separate:
   against `:allowed_hosts` (and allows root-relative paths). The Plug checks the
   full scheme, host, and port against `:origin` and `:allowed_origins`.
 - **Variant allowlists:** `:allowed_widths`, `:allowed_heights`,
-  `:allowed_qualities`, and `:allowed_formats` are configured per Plug route.
+  `:allowed_qualities`, `:allowed_formats`, and `:allowed_fits` are configured
+  per Plug route.
   The component validates that configured `:device_sizes` and `:image_sizes` are
   in `1..8192`, but does not check whether a given route allows them.
 - **Unoptimized images:** `unoptimized: true` skips optimizer URL generation and
@@ -189,7 +191,7 @@ path characters and well-formed percent escapes (for example, `%C3%A9` for
 The helper and component emit the supplied path unchanged.
 
 A signature binds that path and the exact decoded values of
-`src`, `w`, `h`, `q`, `f`, `upscale` and the optional expiry. Leave the nested
+`src`, `w`, `h`, `q`, `f`, `fit`, `upscale` and the optional expiry. Leave the nested
 source query intact when signing. Query ordering and equivalent outer escaping
 do not affect the signature; adding or removing a field or changing a decoded
 value does. Duplicate, unknown and malformed query fields are rejected. The
