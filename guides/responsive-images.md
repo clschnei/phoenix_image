@@ -17,9 +17,13 @@ Mount `PhoenixImage.Plug` and import the component as shown in the [quick start]
 />
 ```
 
-Without `sizes` or `fill`, the default candidates here are 16, 32, 48, 64
-and 96 pixels wide. The component includes the requested width and filters
-out larger `image_sizes`. Use a source with the intended aspect ratio:
+Without `sizes` or `fill`, the component sets `sizes="96px"` so the browser
+knows the rendered slot width while keeping HTML `width` and `height` at `96`.
+It includes `image_sizes` up to `2×` the requested width along with the `1×`
+(`96w`) and `2×` (`192w`) candidates—here 16, 32, 48, 64, 96, 128 and 192
+pixels wide—so high-density screens can load a crisp `2×` image. When the source
+is smaller than `192` pixels wide (or `2×` hits an output limit), candidates
+are clamped and deduplicated. Use a source with the intended aspect ratio:
 the optimizer preserves proportions, even for a square box.
 
 ## Intrinsic dimensions and fallback behavior
