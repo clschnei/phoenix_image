@@ -66,9 +66,16 @@ Here the image takes up the viewport width on small screens and stops at
 A nonempty `sizes` switches the candidates to `device_sizes`, so a high-density
 display can request a 1200-pixel image for a 600-pixel slot.
 
-The fallback `src` includes both dimensions. Each `srcset` candidate asks
-only for a width. With `intrinsic_width` set, any candidate larger than the
-source (or `2×` the source when `upscale={true}`) is clamped and deduplicated.
+The fallback `src` includes both dimensions. With the default `fit="fit"`,
+each `srcset` candidate asks only for a width. With `fit="crop"` and explicit
+`width`/`height` (`fill={false}`), each `srcset` candidate pairs its width with
+`h = max(1, round(w * height / width))` so the browser picks cropped variants
+with the target aspect ratio, capping candidate widths so both `w` and `h` stay
+within `8192` and within `intrinsic_width` / `intrinsic_height` (scaled by the
+`upscale` factor). With `fit="crop"` and `fill={true}`, `srcset` candidates
+remain width-only because the container aspect ratio is unknown at render time.
+With `intrinsic_width` set, any candidate larger than the source (or `2×` the
+source when `upscale={true}`) is clamped and deduplicated.
 
 ## Prioritize a hero image
 
@@ -163,7 +170,8 @@ get "/images/optimize", PhoenixImage.Plug,
   allowed_widths: [640, 1200],
   allowed_heights: [800],
   allowed_qualities: [80],
-  allowed_formats: [:webp]
+  allowed_formats: [:webp],
+  allowed_fits: [:fit, :crop]
 ```
 
 For example, pair this route with `device_sizes: [640, 1200]` for the flexible
@@ -172,11 +180,12 @@ widths the component puts in `srcset`. Because `PhoenixImage.Plug` checks the
 requested `w` verbatim against `:allowed_widths`, any clamped width emitted
 when `intrinsic_width` (or `intrinsic_height`) caps a candidate (for example,
 `640` clamped to `500` or `200`) must also be allowlisted or the route will
-return `403`. The fallback also requests `h=800`; `srcset` candidates omit `h`,
-so the height allowlist does not apply to them.
+return `403`. The fallback also requests `h=800`; `srcset` candidates omit `h`
+for `fit="fit"` (and `fill={true}`), while `fit="crop"` with fixed dimensions
+includes derived `h` values that must also be in `:allowed_heights`.
 
 Omitting `q` (or leaving it blank) uses quality 80. Omitting `f` uses WebP;
-a blank `f` is invalid. Include these defaults in the route's allowlists
-if your URLs rely on them. An omitted allowlist does not restrict that
-parameter. A valid request outside the route's allowlists gets a `403`
-before the source is fetched.
+omitting `fit` uses `fit`. Blank `f` and `fit` are invalid. Include these
+defaults in the route's allowlists if your URLs rely on them. An omitted
+allowlist does not restrict that parameter. A valid request outside the route's
+allowlists gets a `403` before the source is fetched.

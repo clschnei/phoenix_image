@@ -7,14 +7,19 @@ defmodule PhoenixImage.Params do
   @default_quality 80
   @default_format :webp
   @default_format_name "webp"
+  @default_fit :fit
+  @default_fit_name "fit"
   @max_upscale_factor 2.0
   @formats %{"webp" => :webp, "avif" => :avif, "jpg" => :jpg, "png" => :png}
   @format_atoms Map.values(@formats)
+  @fits %{"fit" => :fit, "crop" => :crop}
+  @fit_atoms Map.values(@fits)
   @variant_allowlists [
     allowed_widths: @dimension_range,
     allowed_heights: @dimension_range,
     allowed_qualities: @quality_range,
-    allowed_formats: @format_atoms
+    allowed_formats: @format_atoms,
+    allowed_fits: @fit_atoms
   ]
   @source_authority ~r/\Ahttps?:\/\/([^\/?#]*)/i
   @host_and_port ~r/\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?\z/
@@ -25,8 +30,11 @@ defmodule PhoenixImage.Params do
   def default_quality, do: @default_quality
   def default_format, do: @default_format
   def default_format_name, do: @default_format_name
+  def default_fit, do: @default_fit
+  def default_fit_name, do: @default_fit_name
   def max_upscale_factor, do: @max_upscale_factor
   def format_atoms, do: @format_atoms
+  def fit_atoms, do: @fit_atoms
   def variant_allowlists, do: @variant_allowlists
 
   def valid_allowlist?([], _allowed), do: true
@@ -89,6 +97,14 @@ defmodule PhoenixImage.Params do
   def validate_upscale(value) when is_boolean(value), do: {:ok, value}
   def validate_upscale(_value), do: {:error, "upscale must be a boolean"}
 
+  def validate_fit(nil), do: {:ok, @default_fit_name}
+  def validate_fit(value) when value in ["fit", "crop"], do: {:ok, value}
+  def validate_fit(_value), do: {:error, "fit must be one of fit, crop"}
+
+  def validate_optimizer_fit(nil), do: {:ok, @default_fit}
+  def validate_optimizer_fit(value) when value in @fit_atoms, do: {:ok, value}
+  def validate_optimizer_fit(_value), do: {:error, {:bad_request, "fit must be :fit or :crop"}}
+
   def parse_dimension(_field, value) when value in [nil, ""], do: {:ok, nil}
 
   def parse_dimension(field, value) do
@@ -122,6 +138,15 @@ defmodule PhoenixImage.Params do
   def parse_upscale("true"), do: {:ok, true}
   def parse_upscale("false"), do: {:ok, false}
   def parse_upscale(_), do: {:error, {:bad_request, "upscale must be true or false"}}
+
+  def parse_fit(nil), do: {:ok, @default_fit}
+
+  def parse_fit(value) do
+    case Map.fetch(@fits, value) do
+      {:ok, _fit} = result -> result
+      :error -> {:error, {:bad_request, "fit must be one of fit,crop"}}
+    end
+  end
 
   def parse_source("//" <> _), do: invalid_source()
 

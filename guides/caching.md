@@ -117,7 +117,10 @@ five logical parts:
    pipeline and encoder settings.
 4. **Canonical source URL**. The normalized absolute HTTP(S) source URL.
 5. **Effective transformation options**. Normalized `:width`, `:height`,
-   `:quality`, `:format`, `:upscale`, and effective `:max_upscale_factor`.
+   `:quality`, `:format`, `:upscale`, effective `:max_upscale_factor`, and
+   non-default `:fit` (`"crop"` is appended only when `fit: :crop` and both
+   `:width` and `:height` are provided, preserving existing `v1` key hashes for
+   the default `:fit` and no-op crop requests).
 
 Each field name and value is framed as `<byte_size>:<value>;`. Length-prefixing
 prevents delimiter ambiguity: values containing colons, semicolons, newlines,
@@ -161,13 +164,17 @@ Keys reflect the effective options that affect output bytes, matching
 - `:width` and `:height` — positive integer or `nil` (default `nil`).
 - `:quality` — integer in `1..100` (default `80`).
 - `:format` — `:webp`, `:avif`, `:jpg`, or `:png` (default `:webp`).
+- `:fit` — `:fit` or `:crop` (default `:fit`). Omitted from the preimage when
+  `:fit` or when either `:width` or `:height` is `nil` so existing `v1` hashes
+  remain stable and no-op crop requests share the same key; otherwise appends
+  `{"fit", "crop"}`.
 - `:upscale` — boolean (default `false`).
 - `:max_upscale_factor` — number greater than `1.0` (default `2.0`).
 
 Equivalent option lists produce identical keys:
 
 - Omitted options match explicit defaults (`[]` matches
-  `[quality: 80, format: :webp, upscale: false]`).
+  `[quality: 80, format: :webp, fit: :fit, upscale: false]`).
 - Option order does not matter.
 - When `upscale: false`, `:max_upscale_factor` is still validated, but has no
   effect and is omitted from the effective key input.
@@ -225,7 +232,7 @@ Always authorize a request **before** looking up or serving a cached variant:
 1. Verify any request signature (`PhoenixImage.Signing`) and expiration.
 2. Resolve and check the source against `:origin` and `:allowed_origins`.
 3. Check route variant allowlists (`:allowed_widths`, `:allowed_heights`,
-   `:allowed_qualities`, `:allowed_formats`).
+   `:allowed_qualities`, `:allowed_formats`, `:allowed_fits`).
 4. Only after authorization passes, compute the cache key and check the store.
 
 Serving a cache hit before these checks would allow unauthorized callers to

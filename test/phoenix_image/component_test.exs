@@ -984,6 +984,156 @@ defmodule PhoenixImage.ComponentTest do
     assert_srcset_matches_plug(entries, port)
   end
 
+  describe "fit and crop strategies" do
+    test "default fit omits fit query param and keeps width-only srcset" do
+      attrs =
+        Component.image_attrs(
+          src: "/images/photo.jpg",
+          alt: "Photo",
+          width: 100,
+          height: 50,
+          intrinsic_width: 400,
+          intrinsic_height: 200
+        )
+
+      fallback_query = URI.decode_query(URI.parse(attrs.src).query)
+      refute Map.has_key?(fallback_query, "fit")
+
+      for {url, _w} <- parse_srcset_entries(attrs.srcset) do
+        query = URI.decode_query(URI.parse(url).query)
+        refute Map.has_key?(query, "fit")
+        refute Map.has_key?(query, "h")
+      end
+    end
+
+    test "fit=crop with fixed dimensions emits paired w/h and fit=crop in srcset", %{
+      port: port,
+      image_url: image_url
+    } do
+      attrs =
+        Component.image_attrs(
+          src: image_url,
+          alt: "Cropped photo",
+          width: 100,
+          height: 50,
+          fit: "crop",
+          intrinsic_width: 200,
+          intrinsic_height: 100
+        )
+
+      fallback_query = URI.decode_query(URI.parse(attrs.src).query)
+      assert fallback_query["fit"] == "crop"
+      assert fallback_query["w"] == "100"
+      assert fallback_query["h"] == "50"
+
+      entries = parse_srcset_entries(attrs.srcset)
+      assert entries != []
+
+      for {url, descriptor_width} <- entries do
+        query = URI.decode_query(URI.parse(url).query)
+        assert query["fit"] == "crop"
+        assert query["w"] == Integer.to_string(descriptor_width)
+        expected_h = max(1, round(descriptor_width * 50 / 100))
+        assert query["h"] == Integer.to_string(expected_h)
+
+        conn = run_optimize_request(url, port)
+        assert conn.status == 200
+        {:ok, img} = Image.from_binary(conn.resp_body)
+        assert {Image.width(img), Image.height(img)} == {descriptor_width, expected_h}
+      end
+    end
+
+    test "fit=crop caps candidate widths by intrinsic_height and 8192 ceiling" do
+      # Portrait target 1:2 with 400x400 source: max h is 400, so max w is 200.
+      attrs =
+        Component.image_attrs(
+          src: "/images/square.jpg",
+          alt: "Tall crop",
+          width: 100,
+          height: 200,
+          fit: "crop",
+          intrinsic_width: 400,
+          intrinsic_height: 400,
+          sizes: "100vw"
+        )
+
+      entries = parse_srcset_entries(attrs.srcset)
+      assert Enum.map(entries, &elem(&1, 1)) == [200]
+      [{url, 200}] = entries
+      query = URI.decode_query(URI.parse(url).query)
+      assert query["h"] == "400"
+      assert query["fit"] == "crop"
+
+      # Very tall target 1:4 with 8192x8192 source: height cap 8192 limits w to 2048.
+      capped =
+        Component.image_attrs(
+          src: "/images/huge.jpg",
+          alt: "Huge crop",
+          width: 1000,
+          height: 4000,
+          fit: "crop",
+          intrinsic_width: 8192,
+          intrinsic_height: 8192,
+          upscale: true,
+          sizes: "100vw"
+        )
+
+      for {url, w} <- parse_srcset_entries(capped.srcset) do
+        query = URI.decode_query(URI.parse(url).query)
+        h = String.to_integer(query["h"])
+        assert w <= 8192
+        assert h <= 8192
+      end
+    end
+
+    test "fit=crop with fill=true keeps srcset width-only" do
+      attrs =
+        Component.image_attrs(
+          src: "/images/hero.jpg",
+          alt: "Hero",
+          fill: true,
+          fit: "crop",
+          intrinsic_width: 1600,
+          intrinsic_height: 900,
+          sizes: "100vw"
+        )
+
+      fallback_query = URI.decode_query(URI.parse(attrs.src).query)
+      assert fallback_query["fit"] == "crop"
+
+      for {url, _w} <- parse_srcset_entries(attrs.srcset) do
+        query = URI.decode_query(URI.parse(url).query)
+        assert query["fit"] == "crop"
+        refute Map.has_key?(query, "h")
+      end
+    end
+
+    test "rejects invalid fit values including when unoptimized" do
+      for bad_fit <- ["cover", "contain", "", :crop] do
+        assert_raise ArgumentError, "fit must be one of fit, crop", fn ->
+          Component.image_attrs(
+            src: "/images/photo.jpg",
+            alt: "Photo",
+            width: 100,
+            height: 100,
+            fit: bad_fit
+          )
+        end
+
+        assert_raise ArgumentError, "fit must be one of fit, crop", fn ->
+          Component.image_attrs(
+            src: "/images/photo.jpg",
+            alt: "Photo",
+            width: 100,
+            height: 100,
+            fit: bad_fit,
+            unoptimized: true
+          )
+        end
+      end
+    end
+  end
+
   defp parse_srcset_entries(srcset) do
     srcset
     |> String.split(", ")

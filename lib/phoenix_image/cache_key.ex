@@ -16,7 +16,8 @@ defmodule PhoenixImage.CacheKey do
      scheme, host, default port, and query parameter order, and stripping
      fragments).
   5. The effective normalized transformation options (`:width`, `:height`,
-     `:quality`, `:format`, `:upscale`, and effective `:max_upscale_factor`).
+     `:quality`, `:format`, `:upscale`, effective `:max_upscale_factor`, and
+     non-default `:fit`).
 
   The preimage is hashed with SHA-256 and formatted as:
 
@@ -34,10 +35,12 @@ defmodule PhoenixImage.CacheKey do
   @default_namespace "default"
   @default_quality 80
   @default_format :webp
+  @default_fit :fit
   @default_upscale false
   @default_max_upscale_factor 2.0
   @allowed_formats [:webp, :avif, :jpg, :png]
-  @transform_keys [:width, :height, :quality, :format, :upscale, :max_upscale_factor]
+  @allowed_fits [:fit, :crop]
+  @transform_keys [:width, :height, :quality, :format, :fit, :upscale, :max_upscale_factor]
   @key_opt_keys [:namespace, :version]
   @source_authority ~r/\Ahttps?:\/\/([^\/?#]*)/i
   @host_and_port ~r/\A(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9._-]+)(?::([0-9]+))?\z/
@@ -47,6 +50,7 @@ defmodule PhoenixImage.CacheKey do
           | {:height, pos_integer() | nil}
           | {:quality, 1..100}
           | {:format, PhoenixImage.Optimizer.format()}
+          | {:fit, PhoenixImage.Optimizer.fit()}
           | {:upscale, boolean()}
           | {:max_upscale_factor, number()}
 
@@ -81,6 +85,10 @@ defmodule PhoenixImage.CacheKey do
   - `:height` - positive integer or `nil` (default `nil`)
   - `:quality` - integer in `1..100` (default `80`)
   - `:format` - `:webp | :avif | :jpg | :png` (default `:webp`)
+  - `:fit` - `:fit | :crop` (default `:fit`); omitted from the preimage when
+    `:fit` or when either `:width` or `:height` is `nil` (since `:crop` is a
+    no-op without both dimensions) to preserve existing `v1` key hashes;
+    otherwise appends `{"fit", "crop"}`
   - `:upscale` - boolean (default `false`)
   - `:max_upscale_factor` - number greater than `1.0` (default `2.0`);
     ignored for key derivation when `:upscale` is `false`
@@ -272,6 +280,7 @@ defmodule PhoenixImage.CacheKey do
          {:ok, height} <- normalize_dimension(Keyword.get(opts, :height)),
          {:ok, quality} <- normalize_quality(Keyword.get(opts, :quality, @default_quality)),
          {:ok, format} <- normalize_format(Keyword.get(opts, :format, @default_format)),
+         {:ok, fit} <- normalize_fit(Keyword.get(opts, :fit, @default_fit)),
          {:ok, upscale} <- normalize_upscale(Keyword.get(opts, :upscale, @default_upscale)),
          {:ok, max_upscale_factor} <-
            normalize_max_upscale_factor(
@@ -284,6 +293,7 @@ defmodule PhoenixImage.CacheKey do
          height: height,
          quality: quality,
          format: format,
+         fit: fit,
          upscale: upscale,
          max_upscale_factor: max_upscale_factor
        }}
@@ -303,6 +313,9 @@ defmodule PhoenixImage.CacheKey do
 
   defp normalize_format(value) when value in @allowed_formats, do: {:ok, value}
   defp normalize_format(_), do: :error
+
+  defp normalize_fit(value) when value in @allowed_fits, do: {:ok, value}
+  defp normalize_fit(_), do: :error
 
   defp normalize_upscale(value) when is_boolean(value), do: {:ok, value}
   defp normalize_upscale(_), do: :error
@@ -355,7 +368,7 @@ defmodule PhoenixImage.CacheKey do
   defp normalize_label(_), do: :error
 
   defp encode_preimage(canonical_source, transform, key_opts) do
-    [
+    fields = [
       {"schema", @schema_version},
       {"namespace", key_opts.namespace},
       {"version", key_opts.version},
@@ -367,7 +380,17 @@ defmodule PhoenixImage.CacheKey do
       {"upscale", Atom.to_string(transform.upscale)},
       {"max_upscale_factor", transform.max_upscale_factor || ""}
     ]
-    |> Enum.map(fn {field, value} -> [frame(field), frame(value)] end)
+
+    # Omit "fit" when default (:fit) or when either dimension is nil (crop is a
+    # no-op without both dimensions) to preserve existing v1 cache key hashes.
+    fields =
+      if transform.fit == :crop and is_integer(transform.width) and is_integer(transform.height) do
+        fields ++ [{"fit", "crop"}]
+      else
+        fields
+      end
+
+    Enum.map(fields, fn {field, value} -> [frame(field), frame(value)] end)
   end
 
   defp encode_optional_int(nil), do: ""

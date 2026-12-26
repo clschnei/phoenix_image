@@ -28,6 +28,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
       provided; `intrinsic_height` requires `intrinsic_width`.
     - `quality` must be an integer in `1..100` (or `nil`, defaulting to `80` in the Plug).
     - `format` must be one of `"webp"`, `"avif"`, `"jpg"`, or `"png"` (default `"webp"`).
+    - `fit` must be one of `"fit"` or `"crop"` (default `"fit"`).
     - `upscale` must be a boolean (default `false`).
     - `src` must be a root-relative path starting with a single `/` or an absolute
       HTTP(S) URL with a valid host, optional port in `1..65535`, and no userinfo.
@@ -37,8 +38,8 @@ if Code.ensure_loaded?(Phoenix.Component) do
     Component validation does not replace Plug authorization: `:allowed_hosts`
     only checks absolute URLs during rendering and does not grant fetch access
     on the Plug route. Route allowlists (`:allowed_widths`, `:allowed_heights`,
-    `:allowed_qualities`, `:allowed_formats`) and `:origin` / `:allowed_origins`
-    are enforced independently by `PhoenixImage.Plug`.
+    `:allowed_qualities`, `:allowed_formats`, `:allowed_fits`) and `:origin` /
+    `:allowed_origins` are enforced independently by `PhoenixImage.Plug`.
     """
     use Phoenix.Component
 
@@ -156,6 +157,13 @@ if Code.ensure_loaded?(Phoenix.Component) do
       doc: "Output format."
     )
 
+    attr(:fit, :string,
+      default: "fit",
+      values: ~w(fit crop),
+      doc:
+        "Resize strategy: \"fit\" preserves aspect ratio inside the box; \"crop\" covers and center-crops when both width and height are provided (with fill=true, srcset remains width-only)."
+    )
+
     attr(:loading, :string,
       default: "lazy",
       values: ~w(lazy eager),
@@ -220,6 +228,14 @@ if Code.ensure_loaded?(Phoenix.Component) do
       ceiling (protected modes may configure a smaller `max_output_dimension`
       and return HTTP `413` / `:output_limit`), and any aspect-ratio height
       constraint derived from `:intrinsic_height`.
+    - With `fit: "crop"` and `fill: false` (both `:width` and `:height`
+      provided), each `srcset` candidate pairs its width with
+      `h = max(1, round(w * height / width))`, capping candidate widths so both
+      `w` and `h` stay within `8192` and within `:intrinsic_width` /
+      `:intrinsic_height` scaled by the `:upscale` factor. When `fit: "crop"`
+      is combined with `fill: true`, `srcset` candidates remain width-only
+      because the container aspect ratio is unknown at render time. When
+      `fit: "fit"` (default), `srcset` candidates remain width-only.
     - Duplicate widths produced by clamping are eliminated and descriptors are
       sorted ascending.
     - Because `PhoenixImage.Plug` checks requested `w` verbatim against
@@ -288,6 +304,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
           unwrap!(Params.validate_dimension(intrinsic_height, "intrinsic_height"))
           unwrap!(Params.validate_quality(Map.get(assigns, :quality)))
           unwrap!(Params.validate_format(Map.get(assigns, :format, Params.default_format_name())))
+          unwrap!(Params.validate_fit(Map.get(assigns, :fit, Params.default_fit_name())))
           unwrap!(Params.validate_upscale(Map.get(assigns, :upscale, false)))
           validate_candidate_config!()
           validate_source_host!(assigns)
@@ -488,12 +505,20 @@ if Code.ensure_loaded?(Phoenix.Component) do
         _intrinsic_width ->
           src = Map.fetch!(assigns, :src)
           width = Map.get(assigns, :width)
+          height = Map.get(assigns, :height)
+          fit = Map.get(assigns, :fit, Params.default_fit_name())
+
+          crop_with_ratio? =
+            fit == "crop" and not fill and is_integer(width) and is_integer(height)
 
           srcset =
             assigns
-            |> srcset_widths(fill)
+            |> srcset_widths(fill, crop_with_ratio?)
             |> Enum.map_join(", ", fn w ->
-              "#{optimize_url(src, w, nil, assigns, url_builder)} #{w}w"
+              candidate_h =
+                if crop_with_ratio?, do: max(1, round(w * height / width)), else: nil
+
+              "#{optimize_url(src, w, candidate_h, assigns, url_builder)} #{w}w"
             end)
 
           attrs
@@ -511,11 +536,11 @@ if Code.ensure_loaded?(Phoenix.Component) do
 
     defp maybe_put_fixed_sizes(attrs, _fill, _width), do: attrs
 
-    defp srcset_widths(assigns, fill) do
+    defp srcset_widths(assigns, fill, crop_with_ratio?) do
       config = component_config()
       width = Map.get(assigns, :width)
       sizes = Map.get(assigns, :sizes)
-      max_width = max_output_width(assigns)
+      max_width = max_output_width(assigns, crop_with_ratio?)
 
       candidates =
         cond do
@@ -537,7 +562,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
       |> Enum.sort()
     end
 
-    defp max_output_width(assigns) do
+    defp max_output_width(assigns, crop_with_ratio?) do
       intrinsic_width = Map.fetch!(assigns, :intrinsic_width)
       intrinsic_height = Map.get(assigns, :intrinsic_height)
       upscale = Map.get(assigns, :upscale, false)
@@ -546,20 +571,42 @@ if Code.ensure_loaded?(Phoenix.Component) do
       factor = if upscale, do: Params.max_upscale_factor(), else: 1.0
       upscaled_max_width = trunc(Float.floor(intrinsic_width * factor))
 
-      limits =
-        case intrinsic_height do
-          nil ->
-            [upscaled_max_width, output_limit]
+      if crop_with_ratio? do
+        target_width = Map.fetch!(assigns, :width)
+        target_height = Map.fetch!(assigns, :height)
 
-          ih ->
-            height_capped_width = div(output_limit * intrinsic_width, ih)
-            [upscaled_max_width, output_limit, height_capped_width]
+        max_allowed_height =
+          case intrinsic_height do
+            nil -> output_limit
+            ih -> min(output_limit, trunc(Float.floor(ih * factor)))
+          end
+
+        height_capped_width = div(max_allowed_height * target_width, target_height)
+        cap = Enum.min([upscaled_max_width, output_limit, height_capped_width]) |> max(1)
+
+        if max(1, round(cap * target_height / target_width)) > max_allowed_height do
+          max(1, cap - 1)
+        else
+          cap
         end
+      else
+        limits =
+          case intrinsic_height do
+            nil ->
+              [upscaled_max_width, output_limit]
 
-      limits |> Enum.min() |> max(1)
+            ih ->
+              height_capped_width = div(output_limit * intrinsic_width, ih)
+              [upscaled_max_width, output_limit, height_capped_width]
+          end
+
+        limits |> Enum.min() |> max(1)
+      end
     end
 
     defp optimize_url(src, width, height, assigns, url_builder) do
+      fit = Map.get(assigns, :fit, Params.default_fit_name())
+
       params =
         %{
           "src" => src,
@@ -567,6 +614,7 @@ if Code.ensure_loaded?(Phoenix.Component) do
           "h" => height,
           "q" => Map.get(assigns, :quality),
           "f" => Map.get(assigns, :format, Params.default_format_name()),
+          "fit" => if(fit == "crop", do: "crop", else: nil),
           "upscale" => if(Map.get(assigns, :upscale, false), do: "true", else: nil)
         }
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)

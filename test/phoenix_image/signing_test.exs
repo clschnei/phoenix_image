@@ -291,6 +291,33 @@ defmodule PhoenixImage.SigningTest do
            ] = verified
   end
 
+  test "signed URLs include and verify fit=crop and reject tampering" do
+    origin = start_fixture()
+    atom_url = sign(src: @source, w: 80, h: 80, fit: :crop, f: "png")
+    str_url = sign(src: @source, w: 80, h: 80, fit: "crop", f: "png")
+    assert atom_url == str_url
+    assert atom_url =~ "fit=crop"
+
+    response =
+      ImagePlug.call(conn(:get, atom_url), signing: @provider, origin: origin)
+
+    assert response.status == 200
+    assert {:ok, image} = Image.from_binary(response.resp_body)
+    assert {Image.width(image), Image.height(image)} == {80, 80}
+
+    query = URI.parse(atom_url).query
+    tampered_fit = String.replace(query, "fit=crop", "fit=fit")
+    assert {:error, :invalid_signature} = Signing.verify(@path, tampered_fit, @provider)
+
+    dropped_fit = String.replace(query, "fit=crop&", "")
+    assert {:error, :invalid_signature} = Signing.verify(@path, dropped_fit, @provider)
+
+    default_url = sign(src: @source, w: 80, h: 80)
+    refute default_url =~ "fit="
+    added_fit = URI.parse(default_url).query <> "&fit=crop"
+    assert {:error, :invalid_signature} = Signing.verify(@path, added_fit, @provider)
+  end
+
   defp sign(params, opts \\ []) do
     Signing.sign_url(@path, params, Keyword.put_new(opts, :key_provider, @provider))
   end

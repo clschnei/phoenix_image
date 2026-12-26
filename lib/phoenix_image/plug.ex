@@ -23,6 +23,7 @@ defmodule PhoenixImage.Plug do
     in pixels (integers from 1 to 8192).
   - `:allowed_qualities` - list of allowed output qualities (integers from 1 to 100).
   - `:allowed_formats` - list of allowed output format atoms (`:webp`, `:avif`, `:jpg`, `:png`).
+  - `:allowed_fits` - list of allowed fit strategy atoms (`:fit`, `:crop`).
   - `:signing` - `{module, function}` for a runtime signing key provider.
     Omit to keep the route unsigned. Signature failures return `403`.
     Signed routes use `private, no-store` regardless of `:cache_control`.
@@ -49,18 +50,24 @@ defmodule PhoenixImage.Plug do
   | `h` | Omitted | Height in pixels, 1–8192 |
   | `q` | `80` | Quality, 1–100 |
   | `f` | `webp` | `webp`, `avif`, `jpg`, `png` |
+  | `fit` | `fit` | `fit`, `crop` |
   | `upscale` | `false` | `true` or `false` |
 
   Blank `w`, `h` and `q` count as omitted. Without dimensions the original
-  size is retained. One dimension scales proportionally; two fit the image
-  inside the box without cropping. For example, 1200×800 fits a 300×300
-  box at 300×200. Enlargement is disabled unless `upscale=true`, then capped
-  at twice the original size. Protected modes may impose smaller limits.
+  size is retained (`fit=crop` is a no-op). One dimension scales proportionally
+  for both `fit=fit` and `fit=crop`; two with `fit=fit` fit the image inside
+  the box without cropping, while `fit=crop` covers the box and center-crops
+  to the exact effective dimensions. For example, 1200×800 fits a 300×300 box
+  at 300×200 with `fit=fit`, or center-crops to 300×300 with `fit=crop`.
+  Enlargement is disabled unless `upscale=true`, then capped at twice the
+  original size (for `fit=crop`, effective target dimensions are clamped to
+  the source size or `2×` source size). Protected modes may impose smaller limits.
 
   Width and height allowlists only check requested dimensions. An omitted
   or blank dimension stays omitted, and the derived output size is not
   checked against the route's allowlists. Omitted or blank `q` is checked as
-  `80`, and omitted `f` is checked as `webp`. Blank `f` is invalid.
+  `80`, omitted `f` is checked as `webp`, and omitted `fit` is checked as
+  `fit`. Blank `f` and `fit` are invalid.
 
   ## Responses
 
@@ -212,16 +219,19 @@ defmodule PhoenixImage.Plug do
          {:ok, height} <- Params.parse_dimension("Height (h)", params["h"]),
          {:ok, quality} <- Params.parse_quality(params["q"]),
          {:ok, format} <- Params.parse_format(params["f"]),
+         {:ok, fit} <- Params.parse_fit(params["fit"]),
          {:ok, upscale} <- Params.parse_upscale(params["upscale"]),
          {:ok, source_uri} <- normalize_source(source, opts),
          :ok <- allow_variant(width, variants[:allowed_widths], "w"),
          :ok <- allow_variant(height, variants[:allowed_heights], "h"),
          :ok <- allow_variant(quality, variants[:allowed_qualities], "q"),
-         :ok <- allow_variant(format, variants[:allowed_formats], "f") do
+         :ok <- allow_variant(format, variants[:allowed_formats], "f"),
+         :ok <- allow_variant(fit, variants[:allowed_fits], "fit") do
       options =
         [
           quality: quality,
           format: format,
+          fit: fit,
           upscale: upscale,
           max_upscale_factor: Params.max_upscale_factor()
         ]

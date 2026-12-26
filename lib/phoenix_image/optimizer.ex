@@ -36,11 +36,15 @@ defmodule PhoenixImage.Optimizer do
   @typedoc "Output encoder. The installed libvips build must support the format."
   @type format :: :webp | :avif | :jpg | :png
 
+  @typedoc "Resize strategy when both width and height are supplied."
+  @type fit :: :fit | :crop
+
   @type option ::
           {:width, pos_integer()}
           | {:height, pos_integer()}
           | {:quality, 1..100}
           | {:format, format()}
+          | {:fit, fit()}
           | {:upscale, boolean()}
           | {:max_upscale_factor, number()}
           | {:cache, PhoenixImage.Cache.config()}
@@ -73,8 +77,11 @@ defmodule PhoenixImage.Optimizer do
   @doc """
   Fetches and processes an image from `source`, returning the result synchronously.
   The pipeline runs in a supervised task. With no dimensions it converts the
-  format at the original size. One dimension preserves the aspect ratio;
-  two fit the image inside the box without cropping.
+  format at the original size (`fit: :crop` is a no-op). One dimension
+  preserves the aspect ratio for both `:fit` and `:crop`. Two dimensions with
+  `fit: :fit` (the default) fit the image inside the box without cropping; with
+  `fit: :crop` they cover the box and center-crop to the exact effective
+  dimensions.
 
       PhoenixImage.Optimizer.process("https://cdn.example.com/photo.jpg",
         width: 800, format: :webp, quality: 85
@@ -86,6 +93,7 @@ defmodule PhoenixImage.Optimizer do
   - `:height` positive integer
   - `:quality` integer in `1..100`, default `80`
   - `:format` `:webp | :avif | :jpg | :png`, default `:webp`
+  - `:fit` `:fit | :crop`, default `:fit`
   - `:upscale` boolean, default `false`
   - `:max_upscale_factor` number above `1`, default `2.0`; applies with `:upscale`
   - `:cache` optional `PhoenixImage.Cache` adapter configuration (`nil`, `false`,
@@ -103,6 +111,7 @@ defmodule PhoenixImage.Optimizer do
   - `{:ok, binary, mime_type, metadata}` on success, e.g. MIME type
     `"image/webp"` and `%{upscale_skipped: false}`
   - `{:error, {:bad_request, message}}` when a dimension is not a positive integer
+    or `:fit` is not `:fit` or `:crop`
   - `{:error, :not_found}` for upstream HTTP 404
   - `{:error, :fetch_timeout}` for an upstream fetch timeout
   - `{:error, :fetch_failed}` for other upstream failures, including non-binary responses
@@ -128,14 +137,14 @@ defmodule PhoenixImage.Optimizer do
     cache = PhoenixImage.Cache.normalize!(Keyword.get(options, :cache))
     transform_options = Keyword.delete(options, :cache)
 
-    case cache do
-      nil ->
-        coalesce(source, transform_options, fn -> run_pipeline(source, transform_options) end)
+    with :ok <- validate_request_options(transform_options) do
+      case cache do
+        nil ->
+          coalesce(source, transform_options, fn -> run_pipeline(source, transform_options) end)
 
-      {_adapter, key_opts, _adapter_opts} ->
-        with :ok <- validate_dimensions(transform_options) do
+        {_adapter, key_opts, _adapter_opts} ->
           process_with_cache(source, transform_options, cache, key_opts)
-        end
+      end
     end
   end
 
@@ -179,7 +188,7 @@ defmodule PhoenixImage.Optimizer do
     case Process.whereis(PhoenixImage.Protected) do
       nil ->
         PhoenixImage.Admission.run(fn ->
-          with :ok <- validate_dimensions(options),
+          with :ok <- validate_request_options(options),
                {:ok, binary} <- fetch_image(source) do
             do_process(binary, options, nil)
           end
@@ -187,7 +196,7 @@ defmodule PhoenixImage.Optimizer do
 
       controller ->
         PhoenixImage.Protected.run(controller, fn limits, reserve ->
-          with :ok <- validate_dimensions(options),
+          with :ok <- validate_request_options(options),
                :ok <- check_output(options[:width] || 1, options[:height] || 1, limits),
                {:ok, binary, {w, h} = size} <- PhoenixImage.Download.fetch(source, limits),
                {ow, oh} <- output_size(w, h, options),
@@ -196,6 +205,13 @@ defmodule PhoenixImage.Optimizer do
             do_process(binary, options, {size, limits})
           end
         end)
+    end
+  end
+
+  defp validate_request_options(options) do
+    with :ok <- validate_dimensions(options),
+         {:ok, _fit} <- PhoenixImage.Params.validate_optimizer_fit(Keyword.get(options, :fit)) do
+      :ok
     end
   end
 
@@ -286,6 +302,7 @@ defmodule PhoenixImage.Optimizer do
     height = Keyword.get(options, :height)
     quality = Keyword.get(options, :quality, 80)
     format = Keyword.get(options, :format, :webp)
+    fit = Keyword.get(options, :fit, :fit)
     upscale = Keyword.get(options, :upscale, false)
     max_upscale_factor = Keyword.get(options, :max_upscale_factor, 2.0)
     suffix = suffix_for(format)
@@ -293,7 +310,8 @@ defmodule PhoenixImage.Optimizer do
     with {:ok, image} <- decode_image(binary),
          :ok <- verify_source(image, protection),
          :ok <- check_encoder(suffix),
-         {:ok, image, meta} <- resize_image(image, width, height, upscale, max_upscale_factor),
+         {:ok, image, meta} <-
+           resize_image(image, width, height, fit, upscale, max_upscale_factor),
          :ok <- verify_output(image, protection),
          {:ok, processed_binary} <- Image.write(image, :memory, suffix: suffix, quality: quality) do
       {:ok, processed_binary, MIME.type(String.trim_leading(suffix, ".")), meta}
@@ -342,22 +360,24 @@ defmodule PhoenixImage.Optimizer do
     end
   end
 
-  defp resize_image(image, nil, nil, _upscale, _max_factor),
+  defp resize_image(image, nil, nil, _fit, _upscale, _max_factor),
     do: {:ok, image, %{upscale_skipped: false}}
 
-  defp resize_image(image, width, height, upscale, max_factor)
+  defp resize_image(image, width, height, fit, upscale, max_factor)
        when is_integer(width) and is_integer(height) do
     {effective_width, effective_height, skipped?} =
       constrain_requested_size(image, width, height, upscale, max_factor)
 
-    # Fit within the requested box while preserving aspect ratio.
-    case Image.thumbnail(image, "#{effective_width}x#{effective_height}", crop: :none) do
+    crop_mode = if fit == :crop, do: :center, else: :none
+
+    # Fit inside the box (:none) or cover and center-crop (:center).
+    case Image.thumbnail(image, "#{effective_width}x#{effective_height}", crop: crop_mode) do
       {:ok, resized} -> {:ok, resized, %{upscale_skipped: skipped?}}
       error -> error
     end
   end
 
-  defp resize_image(image, width, nil, upscale, max_factor) when is_integer(width) do
+  defp resize_image(image, width, nil, _fit, upscale, max_factor) when is_integer(width) do
     {effective_width, skipped?} = constrain_width(image, width, upscale, max_factor)
 
     # Resize while maintaining aspect ratio, specifying width
@@ -368,7 +388,7 @@ defmodule PhoenixImage.Optimizer do
     end
   end
 
-  defp resize_image(image, nil, height, upscale, max_factor) when is_integer(height) do
+  defp resize_image(image, nil, height, _fit, upscale, max_factor) when is_integer(height) do
     {effective_height, skipped?} = constrain_height(image, height, upscale, max_factor)
 
     # Resize while maintaining aspect ratio, specifying height
