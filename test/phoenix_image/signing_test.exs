@@ -38,7 +38,8 @@ defmodule PhoenixImage.SigningTest do
 
     assert response.status == 200
     assert get_resp_header(response, "cache-control") == ["private, no-store"]
-    assert ["image/png" <> _] = get_resp_header(response, "content-type")
+    assert get_resp_header(response, "content-type") == ["image/png"]
+    assert get_resp_header(response, "x-content-type-options") == ["nosniff"]
     assert_receive {:upstream, "/image.png", "album=a%26b&token=a+b%2Bc"}
     assert {:ok, image} = Image.from_binary(response.resp_body)
     assert {Image.width(image), Image.height(image)} == {80, 40}
@@ -172,6 +173,7 @@ defmodule PhoenixImage.SigningTest do
       assert response.halted
       assert response.resp_body == "Forbidden: invalid image signature"
       assert get_resp_header(response, "cache-control") == ["private, no-store"]
+      assert get_resp_header(response, "x-content-type-options") == ["nosniff"]
     end
 
     refute_received {:upstream, _, _}
@@ -180,15 +182,18 @@ defmodule PhoenixImage.SigningTest do
     response = ImagePlug.call(conn(:get, sign(src: @source, w: "invalid")), opts)
     assert response.status == 400
     assert get_resp_header(response, "cache-control") == ["private, no-store"]
+    assert get_resp_header(response, "x-content-type-options") == ["nosniff"]
 
     response = ImagePlug.call(conn(:get, sign(src: "https://example.com/image.png")), opts)
     assert response.status == 403
     assert response.resp_body == "Forbidden: src origin not allowed"
+    assert get_resp_header(response, "x-content-type-options") == ["nosniff"]
 
     response = ImagePlug.call(conn(:get, sign(src: @source, w: 81)), opts)
     assert response.status == 403
     assert response.resp_body == "Forbidden: w not allowed"
     assert get_resp_header(response, "cache-control") == ["private, no-store"]
+    assert get_resp_header(response, "x-content-type-options") == ["nosniff"]
     refute_received {:upstream, _, _}
   end
 

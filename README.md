@@ -101,6 +101,8 @@ entirely by CSS, use `fill={true}` instead of both dimensions.
   The Plug denies sources by default and all modes reject upstream redirects.
   If upgrading from Plug `:allowed_hosts`,
   see the [migration guide](guides/remote-images.md#migrate-plug-configuration).
+  When configuring Plug options in `config/runtime.exs`, see
+  [runtime configuration in Phoenix releases](guides/remote-images.md#runtime-configuration-in-phoenix-releases).
 - **Caching:** Successful responses default to `public, max-age=31536000, immutable`.
   Use versioned URLs for changing assets. Browsers and CDNs cache the result;
   you can also opt into server-side caching via `PhoenixImage.Cache` (including

@@ -231,3 +231,67 @@ get "/images/optimize", PhoenixImage.Plug,
 
 Use a suitable private cache policy for restricted content. Source URLs are
 visible in the generated HTML and optimizer requests.
+
+## Runtime configuration in Phoenix releases
+
+Phoenix defaults `:plug_init_mode` to `:compile` in production releases, so
+options passed directly to `get "/images/optimize", PhoenixImage.Plug, ...` in
+your router are evaluated at compile time—before `config/runtime.exs` runs.
+
+`:signing` already accepts a runtime `{module, function}` key provider.
+Other route options—such as `:origin`, `:allowed_origins`, variant allowlists,
+`:cache_control`, and `:cache` (for example, `PhoenixImage.Cache.File`'s
+`:dir`)—are fixed when `PhoenixImage.Plug`'s `init/1` runs. If you load any of
+them from environment variables in `config/runtime.exs`, mount a thin wrapper
+plug that initializes `PhoenixImage.Plug` once at runtime and caches the
+normalized options in `:persistent_term`:
+
+```elixir
+# config/runtime.exs
+import Config
+
+config :my_app, :image_plug,
+  origin: System.fetch_env!("IMAGE_ORIGIN"),
+  allowed_origins: String.split(System.get_env("IMAGE_ALLOWED_ORIGINS", ""), ",", trim: true),
+  cache: {PhoenixImage.Cache.File, dir: System.fetch_env!("IMAGE_CACHE_DIR")}
+```
+
+```elixir
+# lib/my_app_web/image_plug.ex
+defmodule MyAppWeb.ImagePlug do
+  @behaviour Plug
+
+  @impl true
+  def init(opts), do: opts
+
+  @impl true
+  def call(conn, _opts) do
+    plug_opts =
+      case :persistent_term.get({__MODULE__, :opts}, nil) do
+        nil ->
+          opts =
+            :my_app
+            |> Application.fetch_env!(:image_plug)
+            |> PhoenixImage.Plug.init()
+
+          :persistent_term.put({__MODULE__, :opts}, opts)
+          opts
+
+        opts ->
+          opts
+      end
+
+    PhoenixImage.Plug.call(conn, plug_opts)
+  end
+end
+```
+
+```elixir
+# lib/my_app_web/router.ex — outside any scope aliased to MyAppWeb
+get "/images/optimize", MyAppWeb.ImagePlug, []
+```
+
+Caching the result of `init/1` in `:persistent_term` avoids
+re-running origin, allowlist, and cache validation and normalization on every
+request. If you use `Application.get_env/3` for optional settings, supply
+defaults before calling `PhoenixImage.Plug`'s `init/1`.
