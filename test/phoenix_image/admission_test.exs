@@ -1024,5 +1024,6 @@ defmodule PhoenixImage.AdmissionTest do
     refute conn.private[:downstream_ran]
     assert get_resp_header(conn, "retry-after") == ["1"]
     assert get_resp_header(conn, "cache-control") == ["no-store"]
+    assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
   end
 end

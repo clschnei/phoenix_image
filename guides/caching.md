@@ -299,6 +299,11 @@ get "/images/optimize", PhoenixImage.Plug,
   }
 ```
 
+In a Phoenix `mix release` where `:dir` (or other Plug options) is set in
+`config/runtime.exs`, mount `PhoenixImage.Plug` through a thin wrapper plug
+so options are read at runtime rather than compile time. See
+[runtime configuration in Phoenix releases](remote-images.md#runtime-configuration-in-phoenix-releases).
+
 Entries are written atomically (unique temp file under `<dir>/.tmp/` +
 sync + `File.rename/2`) to sharded digest-only paths:
 

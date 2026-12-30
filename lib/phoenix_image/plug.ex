@@ -72,7 +72,8 @@ defmodule PhoenixImage.Plug do
   ## Responses
 
   This Plug sends the response and halts the connection on success and on
-  every handled error. Plugs later in the pipeline do not run.
+  every handled error. Plugs later in the pipeline do not run. Every response
+  includes `x-content-type-options: nosniff`.
 
   - `200` with optimized binary body, output `Content-Type` and `Cache-Control`.
     May include `x-phoenix-image-upscale: skipped` when enlargement was clamped.
@@ -163,7 +164,13 @@ defmodule PhoenixImage.Plug do
   @impl true
   def call(conn, opts) when is_list(opts), do: call(conn, init(opts))
 
-  def call(conn, %{signing: provider} = opts) when not is_nil(provider) do
+  def call(conn, opts) do
+    conn
+    |> put_resp_header("x-content-type-options", "nosniff")
+    |> dispatch(opts)
+  end
+
+  defp dispatch(conn, %{signing: provider} = opts) when not is_nil(provider) do
     conn =
       register_before_send(conn, &put_resp_header(&1, "cache-control", "private, no-store"))
 
@@ -178,7 +185,8 @@ defmodule PhoenixImage.Plug do
     end
   end
 
-  def call(conn, %{cache_control: _} = opts), do: conn |> fetch_query_params() |> optimize(opts)
+  defp dispatch(conn, %{cache_control: _} = opts),
+    do: conn |> fetch_query_params() |> optimize(opts)
 
   defp optimize(conn, %{cache_control: cache_control, cache: cache} = opts) do
     with {:ok, source, process_opts} <- validate_params(conn.query_params, opts),
@@ -186,7 +194,7 @@ defmodule PhoenixImage.Plug do
            PhoenixImage.Optimizer.process(source, maybe_put(process_opts, :cache, cache)) do
       conn
       |> maybe_put_upscale_header(meta)
-      |> put_resp_content_type(mime_type)
+      |> put_resp_content_type(mime_type, nil)
       |> put_resp_header("cache-control", cache_control)
       |> send_resp(200, binary)
     else

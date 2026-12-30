@@ -114,7 +114,8 @@ defmodule PhoenixImage.PlugTest do
       {:ok, image} = Image.from_binary(conn.resp_body)
       assert Image.width(image) == 5
       assert Image.height(image) == 3
-      assert media_type(conn) == "image/webp"
+      assert get_resp_header(conn, "content-type") == ["image/webp"]
+      assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
       assert get_resp_header(conn, "cache-control") == ["public, max-age=31536000, immutable"]
     end
 
@@ -165,7 +166,8 @@ defmodule PhoenixImage.PlugTest do
         case Vix.Vips.Foreign.find_save_buffer(".#{format}") do
           {:ok, _} ->
             assert conn.status == 200
-            assert media_type(conn) == mime
+            assert get_resp_header(conn, "content-type") == [mime]
+            assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
             assert byte_size(conn.resp_body) > 0
 
           {:error, _} ->
@@ -182,7 +184,8 @@ defmodule PhoenixImage.PlugTest do
       conn = optimize(conn, origin: base_url)
 
       assert conn.status == 200
-      assert media_type(conn) == "image/webp"
+      assert get_resp_header(conn, "content-type") == ["image/webp"]
+      assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
     end
 
     test "treats blank width, height, and quality as omitted", %{
@@ -313,6 +316,7 @@ defmodule PhoenixImage.PlugTest do
 
         assert conn.status == 403
         assert conn.resp_body == "Forbidden: #{param} not allowed"
+        assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
       end
 
       conn = ImagePlug.call(local_conn(params), opts)
@@ -368,6 +372,7 @@ defmodule PhoenixImage.PlugTest do
 
       assert conn.status == 400
       assert conn.resp_body =~ "Invalid parameters:"
+      assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
     end
 
     test "returns 400 for non-http schemes" do
@@ -433,7 +438,8 @@ defmodule PhoenixImage.PlugTest do
       conn = optimize(conn, allowed_origins: ["HTTP://127.0.0.1:0#{port}/"])
 
       assert conn.status == 200
-      assert media_type(conn) == "image/webp"
+      assert get_resp_header(conn, "content-type") == ["image/webp"]
+      assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
     end
   end
 
@@ -508,6 +514,7 @@ defmodule PhoenixImage.PlugTest do
       conn = optimize(conn, origin: base_url)
 
       assert %{status: 404, halted: true, resp_body: "Source image not found"} = conn
+      assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
     end
 
     test "uses cache-control option override", %{base_url: base_url, image_url: image_url} do

@@ -457,8 +457,8 @@ defmodule PhoenixImage.Cache.FileTest do
       assert conn1.status == 200
       assert conn2.status == 200
       assert conn1.resp_body == conn2.resp_body
-      assert Plug.Conn.get_resp_header(conn1, "content-type") == ["image/png; charset=utf-8"]
-      assert Plug.Conn.get_resp_header(conn2, "content-type") == ["image/png; charset=utf-8"]
+      assert Plug.Conn.get_resp_header(conn1, "content-type") == ["image/png"]
+      assert Plug.Conn.get_resp_header(conn2, "content-type") == ["image/png"]
       assert Plug.Conn.get_resp_header(conn1, "x-phoenix-image-upscale") == ["skipped"]
       assert Plug.Conn.get_resp_header(conn2, "x-phoenix-image-upscale") == ["skipped"]
       assert Agent.get(counter, & &1) == 1
